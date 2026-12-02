@@ -1,0 +1,24 @@
+[package]
+name = "yew-hooks-vdom"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ssr"]
+ssr = ["yew/ssr", "dep:tokio"]
+hydrate = ["yew/hydration", "dep:wasm-bindgen"]
+minimal = [] # App renders only the Counter: measures the runtime floor
+
+[dependencies]
+yew = "0.23"
+web-sys = { version = "0.3", features = ["HtmlInputElement"] }
+wasm-bindgen = { version = "0.2", optional = true }
+tokio = { version = "1", features = ["macros", "rt"], optional = true }
+
+[[example]]
+name = "ssr_yew"
+required-features = ["ssr"]

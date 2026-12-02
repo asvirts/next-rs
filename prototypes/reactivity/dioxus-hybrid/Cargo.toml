@@ -1,0 +1,24 @@
+[package]
+name = "dioxus-hybrid"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ssr"]
+ssr = ["dep:dioxus-ssr"]
+hydrate = ["dep:dioxus-web", "dep:wasm-bindgen"]
+minimal = []
+
+[dependencies]
+dioxus = { version = "0.7", default-features = false, features = ["macro", "signals", "hooks", "html"] }
+dioxus-ssr = { version = "0.7", optional = true }
+dioxus-web = { version = "0.7", optional = true, features = ["hydrate"] }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[[example]]
+name = "ssr_dioxus"
+required-features = ["ssr"]

@@ -1,0 +1,22 @@
+[package]
+name = "leptos-signals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ssr"]
+ssr = ["leptos/ssr"]
+hydrate = ["leptos/hydrate", "dep:wasm-bindgen"]
+minimal = []
+
+[dependencies]
+leptos = "0.8"
+wasm-bindgen = { version = "0.2", optional = true }
+
+[[example]]
+name = "ssr_leptos"
+required-features = ["ssr"]

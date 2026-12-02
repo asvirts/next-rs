@@ -1,0 +1,12 @@
+# PROTOTYPE — throwaway. Answers "Reactivity API: hooks + VDOM vs fine-grained signals"
+# (asvirts/next-rs#8). Lives only on the prototype/reactivity branch; never merge.
+[workspace]
+resolver = "2"
+members = ["yew-hooks-vdom", "leptos-signals", "dioxus-hybrid"]
+
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
