@@ -41,3 +41,25 @@ _Avoid_: Environment, host, runtime
 **Capability**:
 One host service the Platform provides: time, static files, environment variables and secrets, the data cache, the response cache, or work that continues after the response.
 _Avoid_: Binding, service, provider
+
+### Routing
+
+**Route**:
+The typed name of one page in the app, with the values of its dynamic segments. Links, redirects and revalidation point at a Route, never at a raw path.
+_Avoid_: Path, URL, page
+
+**Segment**:
+One folder under `app/`, and the part of the URL it matches. A **dynamic segment** (`[slug]`) matches any one part; a **catch-all segment** (`[...rest]`) matches one or more, or zero or more when optional (`[[...rest]]`).
+_Avoid_: Path part, slug folder
+
+**Route group**:
+A folder in parentheses, such as `(shop)`, that organizes route files without adding to the URL.
+_Avoid_: Group folder, layout group
+
+**Route file**:
+A file under `app/` whose name the framework gives meaning to: a page, layout, loading state, error boundary, not-found boundary or route handler.
+_Avoid_: Special file, convention file
+
+**Route handler**:
+A route file that answers HTTP requests for its segment with a raw response instead of a page.
+_Avoid_: API route, endpoint
