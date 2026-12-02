@@ -85,3 +85,13 @@ _Avoid_: Client-side navigation, SPA navigation
 **Slot**:
 Server-rendered content passed into an island as its children. The island can place, show and hide it, but never re-render it.
 _Avoid_: Donut, hole, portal
+
+### Server actions
+
+**Server action**:
+A function that runs only on the server and can be called from a form or an island. Every server action can be reached by any client, so it checks for itself whether the caller may do what it asks.
+_Avoid_: Server function, RPC, endpoint
+
+**Action ID**:
+The stable name a client uses to call a server action. It stays the same across deploys as long as the function keeps its name and place.
+_Avoid_: Action hash, action key
