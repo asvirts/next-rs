@@ -25,6 +25,18 @@ built-in Action (ADR-0001), and Next `app/` file conventions.
 | `components/todo_list.rs` | island: form, `bind_value`, keyed `for`, `match`, `memo`, `style!{}` |
 | `variants/reactive_reads.rs` | R1 explicit / **R2 everything reactive** / R3 reactive only in islands |
 
-## Verdict
+## Verdict (2026-12-02)
 
-_Recorded when the ticket resolves. See the resolution comment on #9._
+The example files above use the dialect that was chosen. The full resolution is the comment on #9, and
+the main decision is recorded as ADR-0002 on `main`.
+
+1. **R2: everything in `rsx!` is reactive.** Non-literal `{expr}`, attribute values and format-string text
+   are wrapped in closures. The native build needs `FnOnce`, the wasm build `Fn`.
+2. Inline `if` / `if let` / `match` / `for`. `key:` is optional and positional when missing; dev builds warn.
+3. `.await` and `?` go above `rsx!`, followed by `Ok(rsx!{..})`. Any component may return `Result`.
+4. `#[component]` with props as fn args. Route files are plain fns. Islands use `#[client]`.
+5. **Shared component**, inferred: sync components render anywhere, and async ones are server-only.
+6. `on*` events plus `bind_value` / `bind_checked`.
+7. `style!{}` is an inline CSS Module. Repeated `class:` attributes merge.
+8. `Link` `href` takes only `Route`.
+9. Reactive props: a `Signal<T>` prop stays live, a plain `T` prop is read once.

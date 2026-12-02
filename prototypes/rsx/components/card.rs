@@ -1,7 +1,7 @@
 //! PROTOTYPE, throwaway: "How RSX reads in practice" (asvirts/next-rs#9).
 //!
-//! A plain component with props and children. It isn't async and it uses nothing
-//! server-only, so it renders inside server components *and* inside islands.
+//! A Shared component: props and children, not async and nothing server-only, so it
+//! renders inside server components *and* inside islands. That's inferred; no extra attribute.
 
 use next::prelude::*;
 
