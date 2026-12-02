@@ -7,8 +7,12 @@ A Next.js-style full-stack web framework in which apps are written entirely in R
 ### Components
 
 **Server component**:
-A component that renders only on the server and is never shipped to the browser. This is the default kind of component.
+A component that renders only on the server and is never shipped to the browser. Route files and async components are server components.
 _Avoid_: RSC, static component
+
+**Shared component**:
+A component that can render both in a server component and inside an island. It reaches the browser only as part of an island that renders it.
+_Avoid_: Client component, universal component
 
 **Island**:
 A component marked `#[client]` that is server-rendered and then hydrated in the browser as WASM. Its props cross from server to client.
@@ -23,6 +27,64 @@ _Avoid_: State hook, atom, observable
 **Action**:
 An island's handle on a server action: it carries the call's pending state and its latest result.
 _Avoid_: Mutation, async hook
+
+### Hosting
+
+**Adapter**:
+The part of next.rs that runs an app on one deployment target: Vercel, Cloudflare Workers or a self-hosted server.
+_Avoid_: Runtime, target, preset
+
+**Platform**:
+The set of Capabilities an Adapter hands the app for the host it runs on.
+_Avoid_: Environment, host, runtime
+
+**Capability**:
+One host service the Platform provides: time, static files, environment variables and secrets, the data cache, the response cache, or work that continues after the response.
+_Avoid_: Binding, service, provider
+
+### Routing
+
+**Route**:
+The typed name of one page in the app, with the values of its dynamic segments. Links, redirects and revalidation point at a Route, never at a raw path.
+_Avoid_: Path, URL, page
+
+**Segment**:
+One folder under `app/`, and the part of the URL it matches. A **dynamic segment** (`[slug]`) matches any one part; a **catch-all segment** (`[...rest]`) matches one or more, or zero or more when optional (`[[...rest]]`).
+_Avoid_: Path part, slug folder
+
+**Route group**:
+A folder in parentheses, such as `(shop)`, that organizes route files without adding to the URL.
+_Avoid_: Group folder, layout group
+
+**Route file**:
+A file under `app/` whose name the framework gives meaning to: a page, layout, loading state, error boundary, not-found boundary or route handler.
+_Avoid_: Special file, convention file
+
+**Route handler**:
+A route file that answers HTTP requests for its segment with a raw response instead of a page.
+_Avoid_: API route, endpoint
+
+### Rendering
+
+**Shell**:
+The part of a page sent first: everything outside the first Suspense boundaries. The response status and headers are fixed when the shell is sent.
+_Avoid_: Initial chunk, static shell, skeleton
+
+**Suspense boundary**:
+A region of a page that is sent with a fallback while its content is still loading, then filled in later in the same response.
+_Avoid_: Loading boundary, hole
+
+**Error boundary**:
+The region a segment's error page replaces when anything inside it fails.
+_Avoid_: Catch block, error page
+
+**Soft navigation**:
+Moving to another page of the app without a full page load: only the parts of the page below the layouts the two pages share are replaced, and islands in those layouts keep their state.
+_Avoid_: Client-side navigation, SPA navigation
+
+**Slot**:
+Server-rendered content passed into an island as its children. The island can place, show and hide it, but never re-render it.
+_Avoid_: Donut, hole, portal
 
 ### Server actions
 
