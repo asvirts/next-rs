@@ -23,3 +23,17 @@ _Avoid_: State hook, atom, observable
 **Action**:
 An island's handle on a server action: it carries the call's pending state and its latest result.
 _Avoid_: Mutation, async hook
+
+### Hosting
+
+**Adapter**:
+The part of next.rs that runs an app on one deployment target: Vercel, Cloudflare Workers or a self-hosted server.
+_Avoid_: Runtime, target, preset
+
+**Platform**:
+The set of Capabilities an Adapter hands the app for the host it runs on.
+_Avoid_: Environment, host, runtime
+
+**Capability**:
+One host service the Platform provides: time, static files, environment variables and secrets, the data cache, the response cache, or work that continues after the response.
+_Avoid_: Binding, service, provider
