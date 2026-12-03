@@ -1,0 +1,62 @@
+---
+source: fixtures/rsx/tests/render.rs
+expression: res.html()
+---
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>rsx fixture</title>
+  </head>
+  <body>
+    <main>
+      <section id="escaping">
+        <p id="text" title="<b>&quot;Tom&quot; &amp; 'Jerry'</b>">&lt;b&gt;"Tom" &amp; 'Jerry'&lt;/b&gt;</p>
+        <p id="format">Hi &lt;b&gt;"Tom" &amp; 'Jerry'&lt;/b&gt;!</p>
+        <div id="raw">
+          <em>trusted</em>
+        </div>
+      </section>
+      <section id="format-strings">
+        <p id="fields" title="Ada's posts">Ada has 2 posts</p>
+        <p id="specs">2.50 {braces} ["one", "two"]</p>
+      </section>
+      <section id="control-flow">
+        <p id="some">Some to do</p>
+        <p id="featured">Featured: rsx</p>
+        <p id="missing">Nothing featured</p>
+        <ul id="todos">
+          <li id="todo-1">Write tests</li>
+          <li id="todo-2">Make them pass</li>
+        </ul>
+        <p id="remaining">2 items left</p>
+      </section>
+      <section id="components">
+        <section class="card" data-level="2">
+          <h2>Todos</h2>
+          <p class="subtitle">today</p>
+          <p class="count">2</p>
+          <p class="tags"></p>
+          <div class="body">
+            <span class="badge">new</span>
+            <span class="badge">hot</span>
+          </div>
+          <footer>
+            <a href="/all">All todos</a>
+          </footer>
+        </section>
+        <hr class="divider">
+        <section class="card compact" data-level="3">
+          <h2>Empty</h2>
+          <p class="count">0</p>
+          <p class="tags">a,b</p>
+          <div class="body"></div>
+        </section>
+      </section>
+      <section id="void">
+        <br>
+        <img alt src="/a.png">
+      </section>
+    </main>
+  </body>
+</html>

@@ -14,8 +14,12 @@ pub(crate) enum Kind {
     Group,
     /// `_lib`, or any folder inside one: compiled, never routed (#14).
     Private,
-    /// `[slug]`, `[...rest]` or `[[...rest]]`.
+    /// `[slug]`: one URL segment, any value.
     Dynamic,
+    /// `[...rest]`: one or more URL segments.
+    CatchAll,
+    /// `[[...rest]]`: zero or more URL segments.
+    OptionalCatchAll,
 }
 
 /// A folder under `app/`, with its `.rs` files and sub-folders sorted by
@@ -100,6 +104,10 @@ fn kind_of(name: &str) -> Kind {
         Kind::Group
     } else if name.starts_with('_') {
         Kind::Private
+    } else if name.starts_with("[[...") && name.ends_with("]]") {
+        Kind::OptionalCatchAll
+    } else if name.starts_with("[...") && name.ends_with(']') {
+        Kind::CatchAll
     } else if name.starts_with('[') && name.ends_with(']') {
         Kind::Dynamic
     } else {

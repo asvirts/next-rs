@@ -286,6 +286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-dynamic"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-env"
 version = "0.0.0"
 dependencies = [
@@ -300,6 +309,16 @@ name = "fixture-routing"
 version = "0.0.0"
 dependencies = [
  "http",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
+name = "fixture-rsx"
+version = "0.0.0"
+dependencies = [
+ "insta",
  "next",
  "next-build",
  "next-test",

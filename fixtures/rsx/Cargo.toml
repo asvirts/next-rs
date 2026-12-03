@@ -1,0 +1,16 @@
+[package]
+name = "fixture-rsx"
+description = "A fixture app: a page built from components, props, children and every rsx! control-flow form."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+next-test.workspace = true

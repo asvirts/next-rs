@@ -14,6 +14,7 @@ mod context;
 mod manifest;
 mod responses;
 mod route;
+mod route_files;
 mod router;
 mod service;
 
@@ -21,12 +22,13 @@ pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
 pub use context::{NoRequestContext, env, platform, with_platform};
 pub use manifest::Manifest;
-pub use route::IntoPath;
+pub use route::{Href, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};
 
 /// What the code `next_build::routes()` generates calls. Not for app code.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::route::segments;
+    pub use crate::route::{href, segments, write_path};
+    pub use crate::route_files::{LayoutFn, PageFn, WithParams, WithoutParams};
 }
