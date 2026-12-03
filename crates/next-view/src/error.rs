@@ -1,8 +1,23 @@
 //! `next::Error`: the one error type every page, layout and component can
 //! fail with (ADR-0006).
 
+use std::cell::Cell;
 use std::error::Error as StdError;
 use std::fmt;
+
+thread_local! {
+    /// Whether `Display` shows only the digest: set while a production
+    /// request is being polled (ADR-0006).
+    static REDACTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets whether a [`Error`]'s `Display` shows only its digest on this
+/// thread, and returns the previous setting. The server core sets it for
+/// each poll of a request, from the request's mode, and restores it after.
+#[doc(hidden)]
+pub fn __set_redacted(redacted: bool) -> bool {
+    REDACTED.with(|r| r.replace(redacted))
+}
 
 /// An error a page, layout or component failed with: opaque and boxed, like
 /// `anyhow::Error`, and `Send + Sync`.
@@ -15,7 +30,11 @@ use std::fmt;
 ///
 /// `{error}` writes the error's own message, `{error:#}` the whole chain on
 /// one line (`outer: inner`), and `{error:?}` the message with a
-/// `Caused by:` list.
+/// `Caused by:` list. Inside a production request, `{error}` and `{error:#}`
+/// write only the error's [digest](Error::digest), so printing an error on a
+/// page never leaks server details; the framework logs the full error next
+/// to the same digest. In dev, in tests and outside a request they write the
+/// message. `{error:?}` always writes the full chain.
 ///
 /// Like `anyhow::Error`, it doesn't implement [`std::error::Error`] itself:
 /// that is what lets `?` convert every error into it.
@@ -58,6 +77,28 @@ impl Error {
         }
     }
 
+    /// A short code that ties this error to the server's log without
+    /// showing what went wrong: what `{error}` shows in production. Like
+    /// Next's, it's a hash of the error, so the same error always gives the
+    /// same digest, on every server and across restarts.
+    pub fn digest(&self) -> String {
+        // 64-bit FNV-1a over the whole chain: stable across Rust releases
+        // and machines, unlike `DefaultHasher`.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for (i, cause) in self.chain().enumerate() {
+            let text = if i == 0 {
+                cause.to_string()
+            } else {
+                format!(": {cause}")
+            };
+            for byte in text.bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        // Ten digits or fewer, like Next's digests.
+        (hash % 10_000_000_000).to_string()
+    }
+
     /// The wrapped error, then each of its sources in turn.
     pub fn chain(&self) -> impl Iterator<Item = &(dyn StdError + 'static)> {
         let mut next: Option<&(dyn StdError + 'static)> = Some(&*self.inner);
@@ -83,6 +124,9 @@ impl AsRef<dyn StdError + Send + Sync> for Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if REDACTED.with(Cell::get) {
+            return f.write_str(&self.digest());
+        }
         fmt::Display::fmt(&self.inner, f)?;
         if f.alternate() {
             for cause in self.chain().skip(1) {
@@ -164,6 +208,27 @@ mod tests {
         assert!(error.is::<Outer>());
         assert_eq!(error.chain().count(), 2);
         assert!(error.downcast::<Outer>().is_ok());
+    }
+
+    #[test]
+    fn redacted_display_shows_only_the_digest_and_debug_the_full_chain() {
+        let error = failing().unwrap_err();
+        let digest = error.digest();
+        assert!(!digest.is_empty() && digest.len() <= 10, "{digest}");
+        assert_eq!(digest, failing().unwrap_err().digest());
+        assert_ne!(digest, Error::msg("other").digest());
+
+        let previous = __set_redacted(true);
+        let (display, alternate, debug) = (
+            error.to_string(),
+            format!("{error:#}"),
+            format!("{error:?}"),
+        );
+        __set_redacted(previous);
+        assert_eq!(display, digest);
+        assert_eq!(alternate, digest);
+        assert_eq!(debug, "outer\n\nCaused by:\n    inner");
+        assert_eq!(error.to_string(), "outer");
     }
 
     #[test]

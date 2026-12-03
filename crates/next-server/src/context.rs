@@ -17,7 +17,6 @@ use crate::{Mode, Platform};
 #[derive(Debug)]
 pub(crate) struct RequestContext {
     pub platform: Platform,
-    #[allow(dead_code)] // read once dev and production behaviour differ
     pub mode: Mode,
 }
 
@@ -82,13 +81,18 @@ impl<F> WithContext<F> {
     }
 }
 
-/// Restores the previous context when a poll ends, even if it panics.
-struct Restore(Option<Arc<RequestContext>>);
+/// Restores the previous context when a poll ends, even if it panics: the
+/// request context, and whether `next::Error`'s `Display` is redacted.
+struct Restore {
+    context: Option<Arc<RequestContext>>,
+    redacted: bool,
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let previous = self.0.take();
+        let previous = self.context.take();
         CURRENT.with(|c| *c.borrow_mut() = previous);
+        next_view::__set_redacted(self.redacted);
     }
 }
 
@@ -97,7 +101,12 @@ impl<F: Future> Future for WithContext<F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let ctx = self.ctx.clone();
-        let _restore = Restore(CURRENT.with(|c| c.borrow_mut().replace(ctx)));
+        // In production, `{error}` shows only the error's digest (ADR-0006).
+        let redacted = next_view::__set_redacted(ctx.mode == Mode::Production);
+        let _restore = Restore {
+            context: CURRENT.with(|c| c.borrow_mut().replace(ctx)),
+            redacted,
+        };
         self.fut.as_mut().poll(cx)
     }
 }

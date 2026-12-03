@@ -27,6 +27,7 @@ fn digest(body: &str) -> String {
 fn start_serves_a_digest_and_logs_the_full_error_next_to_it() {
     let mut server = Start::run(&fixture("errors"));
     let (head, body) = get(server.port, "/failing");
+    let (caught_head, caught) = get(server.port, "/caught");
     let (status, log) = server.stop();
     assert!(status.success(), "start exited with {status}:\n{log}");
 
@@ -41,6 +42,18 @@ fn start_serves_a_digest_and_logs_the_full_error_next_to_it() {
     assert!(
         line.contains(&format!("{ERROR}: {CAUSE}")),
         "the log line for digest {digest} lacks the full error:\n{line}"
+    );
+
+    // A page that prints an error with `{error}` shows only its digest, the
+    // same one the 500 showed for the same error.
+    assert!(caught_head.starts_with("HTTP/1.1 200"), "{caught_head}");
+    assert!(
+        caught.contains(&format!(r#"<p id="caught">{digest}</p>"#)),
+        "{caught}"
+    );
+    assert!(
+        !caught.contains(ERROR) && !caught.contains(CAUSE),
+        "{caught}"
     );
 }
 

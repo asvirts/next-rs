@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 mod error;
 mod render;
 
-pub use error::{Error, Result};
+pub use error::{__set_redacted, Error, Result};
 use render::Hole;
 pub use render::{AsyncView, Awaited, IntoView, Ready, Render};
 

@@ -68,3 +68,20 @@ async fn test_error_pages_load_no_dev_script() {
 
     assert!(res.html().select("script").is_empty(), "{}", res.text());
 }
+
+#[next_test::test]
+async fn an_error_a_page_prints_shows_its_message_in_tests() {
+    let res = next_test::app!().get("/caught").await;
+
+    assert_eq!(res.status(), 200, "{}", res.text());
+    assert_eq!(
+        res.html().select("#caught").text(),
+        "couldn't load the dashboard"
+    );
+}
+
+#[test]
+fn an_error_printed_outside_a_request_shows_its_message() {
+    let error = next::Error::from(fixture_errors::failures::load_dashboard().unwrap_err());
+    assert_eq!(error.to_string(), "couldn't load the dashboard");
+}
