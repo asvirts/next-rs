@@ -601,3 +601,30 @@ fn unnamable(path: &Path) -> String {
 fn path_str(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn param(kind: Kind) -> Segment {
+        Segment::Param(Param {
+            folder: "[x]".to_owned(),
+            field: "x".to_owned(),
+            kind,
+        })
+    }
+
+    // Next rejects `[...x]` and `[[...x]]` as siblings, so no app can show
+    // this order through a request; it still decides the generated order.
+    #[test]
+    fn segments_rank_as_in_next() {
+        let ranked = [
+            Segment::Static("a".to_owned()),
+            Segment::Static("b".to_owned()),
+            param(Kind::Dynamic),
+            param(Kind::CatchAll),
+            param(Kind::OptionalCatchAll),
+        ];
+        assert!(ranked.windows(2).all(|w| w[0].rank() < w[1].rank()));
+    }
+}
