@@ -1,6 +1,10 @@
 //! The Test Platform.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
 use next_server::{BoxFuture, Clock, Env, Platform};
@@ -8,30 +12,127 @@ use next_server::{BoxFuture, Clock, Env, Platform};
 /// The instant a [`TestClock`] starts at: 2026-01-01T00:00:00Z.
 const START: Duration = Duration::from_secs(1_767_225_600);
 
-/// A clock that stands still unless the test moves it.
+/// A Clock that stands still until the test moves it with
+/// [`advance`](TestClock::advance).
+///
+/// A sleep wakes once the clock reaches its deadline, so a test decides when
+/// time-dependent code carries on. Clones share one clock, so the handle a
+/// test keeps moves the clock its app reads.
 #[derive(Debug, Clone)]
 pub struct TestClock {
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Debug)]
+struct State {
     now: SystemTime,
+    /// The sleeps still waiting, by id, with their deadline and the waker of
+    /// their last poll.
+    sleepers: HashMap<u64, (SystemTime, Waker)>,
+    next_id: u64,
+}
+
+impl TestClock {
+    /// A clock at 2026-01-01T00:00:00Z.
+    pub fn new() -> Self {
+        Self::starting_at(SystemTime::UNIX_EPOCH + START)
+    }
+
+    /// A clock at `instant`.
+    pub fn starting_at(instant: SystemTime) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                now: instant,
+                sleepers: HashMap::new(),
+                next_id: 0,
+            })),
+        }
+    }
+
+    /// Moves the clock forward by `duration` and wakes every sleep whose
+    /// deadline it reaches.
+    pub fn advance(&self, duration: Duration) {
+        let woken: Vec<Waker> = {
+            let mut state = self.lock();
+            state.now += duration;
+            let now = state.now;
+            let due: Vec<u64> = state
+                .sleepers
+                .iter()
+                .filter(|(_, (deadline, _))| *deadline <= now)
+                .map(|(id, _)| *id)
+                .collect();
+            due.iter()
+                .filter_map(|id| state.sleepers.remove(id))
+                .map(|(_, waker)| waker)
+                .collect()
+        };
+        // Wake outside the lock: a waker may poll the sleep straight away.
+        woken.into_iter().for_each(Waker::wake);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
 }
 
 impl Default for TestClock {
     fn default() -> Self {
-        Self {
-            now: SystemTime::UNIX_EPOCH + START,
-        }
+        Self::new()
     }
 }
 
 impl Clock for TestClock {
     fn now(&self) -> SystemTime {
-        self.now
+        self.lock().now
     }
 
-    fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-        // Sleeps wake when the test advances the clock past them; until the
-        // clock can be advanced, they never wake.
-        Box::pin(std::future::pending())
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let mut state = self.lock();
+        let id = state.next_id;
+        state.next_id += 1;
+        Box::pin(Sleep {
+            state: self.state.clone(),
+            id,
+            deadline: state.now + duration,
+        })
     }
+}
+
+/// A [`TestClock`] sleep.
+struct Sleep {
+    state: Arc<Mutex<State>>,
+    id: u64,
+    deadline: SystemTime,
+}
+
+impl Future for Sleep {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut state = lock(&self.state);
+        if state.now >= self.deadline {
+            state.sleepers.remove(&self.id);
+            Poll::Ready(())
+        } else {
+            state
+                .sleepers
+                .insert(self.id, (self.deadline, cx.waker().clone()));
+            Poll::Pending
+        }
+    }
+}
+
+impl Drop for Sleep {
+    fn drop(&mut self) {
+        lock(&self.state).sleepers.remove(&self.id);
+    }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    // A panic can't leave the state half-updated: nothing that runs under the
+    // lock can panic between its writes.
+    state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The test environment's variables.
@@ -46,6 +147,6 @@ impl Env for TestEnv {
     }
 }
 
-pub(crate) fn test_platform() -> Platform {
-    Platform::builder(TestClock::default(), TestEnv::default()).build()
+pub(crate) fn test_platform(clock: TestClock) -> Platform {
+    Platform::builder(clock, TestEnv::default()).build()
 }

@@ -36,15 +36,23 @@ pub use platform::{TestClock, TestEnv};
 #[derive(Debug, Clone)]
 pub struct TestApp {
     service: AppService,
+    clock: TestClock,
 }
 
 impl TestApp {
     /// Runs `app` on a fresh Test Platform. `next_test::app!()` calls this
     /// with the current crate's app.
     pub fn new(app: App) -> Self {
+        let clock = TestClock::new();
         Self {
-            service: app.service(platform::test_platform(), Mode::Test),
+            service: app.service(platform::test_platform(clock.clone()), Mode::Test),
+            clock,
         }
+    }
+
+    /// The app's Clock. It stands still until [`TestClock::advance`] moves it.
+    pub fn clock(&self) -> &TestClock {
+        &self.clock
     }
 
     /// Sends a GET for `path` and returns the response.
