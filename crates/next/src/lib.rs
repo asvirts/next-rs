@@ -17,7 +17,7 @@
 #![warn(missing_docs)]
 
 pub use next_macros::rsx;
-pub use next_server::{App, AppService, Mode, NoRequestContext, Platform, platform};
+pub use next_server::{App, AppService, Href, Mode, NoRequestContext, Platform, platform};
 pub use next_view::{Children, View};
 
 /// The HTML writer and view types that `rsx!` expands to.

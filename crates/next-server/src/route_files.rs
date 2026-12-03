@@ -1,0 +1,79 @@
+//! The traits the generated code calls a page or layout fn through. Their
+//! arguments are optional, axum-style, so a static page needn't take a
+//! `Params` it never reads (ADR-0004).
+
+use next_view::{AnyView, Children, View};
+
+/// Marks the impl for a fn that takes no `Params`.
+#[doc(hidden)]
+pub struct WithoutParams;
+
+/// Marks the impl for a fn that takes its Segment's `Params`.
+#[doc(hidden)]
+pub struct WithParams;
+
+/// A `page` fn: `page()` or `page(params)`. `Args` tells the two impls apart
+/// and is always inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a `page` fn that next.rs can call",
+    label = "this `page` fn has the wrong signature",
+    note = "a page.rs exports `pub fn page() -> impl View` or `pub fn page(params: Params) -> impl View`",
+    note = "`Params` is the one in the page's folder module: `use super::Params;`"
+)]
+pub trait PageFn<Params, Args> {
+    /// Calls the page with its params.
+    fn call(self, params: Params) -> AnyView;
+}
+
+impl<F, P, V> PageFn<P, WithoutParams> for F
+where
+    F: FnOnce() -> V,
+    V: View + Send + 'static,
+{
+    fn call(self, _: P) -> AnyView {
+        AnyView::new(self())
+    }
+}
+
+impl<F, P, V> PageFn<P, WithParams> for F
+where
+    F: FnOnce(P) -> V,
+    V: View + Send + 'static,
+{
+    fn call(self, params: P) -> AnyView {
+        AnyView::new(self(params))
+    }
+}
+
+/// A `layout` fn: `layout(children)` or `layout(params, children)`. `Args`
+/// tells the two impls apart and is always inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a `layout` fn that next.rs can call",
+    label = "this `layout` fn has the wrong signature",
+    note = "a layout.rs exports `pub fn layout(children: Children) -> impl View` or `pub fn layout(params: Params, children: Children) -> impl View`",
+    note = "`Params` is the one in the layout's folder module: `use super::Params;`"
+)]
+pub trait LayoutFn<Params, Args> {
+    /// Calls the layout with its params and the view it wraps.
+    fn call(self, params: Params, children: Children) -> AnyView;
+}
+
+impl<F, P, V> LayoutFn<P, WithoutParams> for F
+where
+    F: FnOnce(Children) -> V,
+    V: View + Send + 'static,
+{
+    fn call(self, _: P, children: Children) -> AnyView {
+        AnyView::new(self(children))
+    }
+}
+
+impl<F, P, V> LayoutFn<P, WithParams> for F
+where
+    F: FnOnce(P, Children) -> V,
+    V: View + Send + 'static,
+{
+    fn call(self, params: P, children: Children) -> AnyView {
+        AnyView::new(self(params, children))
+    }
+}
