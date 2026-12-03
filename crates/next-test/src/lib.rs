@@ -25,7 +25,7 @@ use std::future::Future;
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use next_server::{App, AppService, Clock, Env, Files, Mode, Platform, PlatformBuilder};
+use next_server::{App, AppService, Clock, Env, Files, IntoPath, Mode, Platform, PlatformBuilder};
 use tower_service::Service as _;
 
 pub use html::{Document, Selection};
@@ -75,15 +75,18 @@ impl TestApp {
         )
     }
 
-    /// Sends a GET for `path` and returns the response.
-    pub async fn get(&self, path: &str) -> TestResponse {
-        let req = Request::get(path)
+    /// Sends a GET for a path or a `Route` and returns the response:
+    /// `app.get("/about")` or `app.get(Route::About)`.
+    pub async fn get(&self, target: impl IntoPath) -> TestResponse {
+        let path = target.into_path();
+        let req = Request::get(&path)
             .body(())
             .unwrap_or_else(|e| panic!("invalid path `{path}`: {e}"));
-        self.send(req).await
+        self.request(req).await
     }
 
-    async fn send(&self, req: Request<()>) -> TestResponse {
+    /// Sends any request through the app's Service and returns the response.
+    pub async fn request(&self, req: Request<()>) -> TestResponse {
         let mut service = self.service.clone();
         let res = match service.call(req).await {
             Ok(res) => res,
