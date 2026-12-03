@@ -101,20 +101,27 @@ impl<B> tower_service::Service<Request<B>> for AppService {
             platform: self.platform.clone(),
             mode: self.mode,
         });
+        let mode = self.mode;
         let path = req.uri().path().to_owned();
-        Box::pin(WithContext::new(
-            ctx,
-            async move { Ok(handle(&app, &path)) },
-        ))
+        Box::pin(WithContext::new(ctx, async move {
+            Ok(handle(&app, mode, &path))
+        }))
     }
 }
 
-fn handle(app: &App, path: &str) -> Response<Body> {
+/// The script `cargo next dev` serves, which reloads the page when the app is
+/// rebuilt. Only documents from the dev entry load it.
+const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
+
+fn handle(app: &App, mode: Mode, path: &str) -> Response<Body> {
     match app.find(path) {
         Some(route) => {
             let mut out = Html::new();
             out.raw("<!DOCTYPE html>");
             (route.render)().render(&mut out);
+            if mode == Mode::Development {
+                out.insert_at_body_end(DEV_SCRIPT);
+            }
             html_response(StatusCode::OK, out.into_string())
         }
         None => html_response(
