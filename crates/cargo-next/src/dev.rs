@@ -1,18 +1,20 @@
-//! `cargo next dev`: build the dev server, run it as a child process, and
-//! proxy the app's port to it.
+//! `cargo next dev`: build the dev server, run it as a child process, proxy
+//! the app's port to it, and rebuild and restart it as the app's files change.
 //!
-//! The proxy owns the port the browser talks to, so later the child can be
-//! rebuilt and restarted behind it while requests wait.
+//! The proxy owns the port the browser talks to, so the child can be rebuilt
+//! and restarted behind it while requests wait. Open tabs load a small dev
+//! script that listens for reload events on an SSE stream the proxy serves.
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
-use http::{Request, Response, StatusCode};
+use http::{Request, Response, StatusCode, header};
+use http_body_util::channel::Channel;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
@@ -21,30 +23,62 @@ use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use tokio::net::TcpListener;
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::project::{Entry, Project};
 
-type ProxyBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
-type HttpClient = Client<HttpConnector, Incoming>;
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+type ProxyBody = BoxBody<Bytes, BoxError>;
+type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
 /// How long a freshly started child server has to start accepting
 /// connections.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the files must stay unchanged before a rebuild starts, so that a
+/// burst of saves (an editor's write-and-rename, a formatter, "save all")
+/// makes one rebuild.
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How long a stopped child server has to finish its open requests and exit
+/// before it is killed.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Where the proxy serves the dev script. The dev entry's documents load it
+/// (`next-server` writes the tag).
+const CLIENT_PATH: &str = "/_next/dev/client.js";
+
+/// Where the proxy serves the SSE stream the dev script listens to.
+const EVENTS_PATH: &str = "/_next/dev/events";
+
+/// The dev script: reload the page when the app has been rebuilt.
+const CLIENT_SCRIPT: &str = "// cargo next dev: reload the page when the app has been rebuilt.\n\
+    new EventSource(\"/_next/dev/events\").addEventListener(\"reload\", () => location.reload());\n";
+
 pub fn run(port: u16) -> Result<()> {
     let project = Project::discover()?;
+    // Watch before the first build, so that a save during it isn't missed.
+    let (changes_tx, changes) = mpsc::unbounded_channel();
+    let _watcher = watch_sources(&project, changes_tx)?;
     let entry = project.write_entry(Entry::HyperDev)?;
     let exe = project.build(Entry::HyperDev, &entry)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(&project, &exe, port))
+    runtime.block_on(serve(project, entry, &exe, port, changes))
 }
 
-async fn serve(project: &Project, exe: &Path, port: u16) -> Result<()> {
+async fn serve(
+    project: Project,
+    entry: PathBuf,
+    exe: &Path,
+    port: u16,
+    changes: mpsc::UnboundedReceiver<()>,
+) -> Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
@@ -53,38 +87,98 @@ async fn serve(project: &Project, exe: &Path, port: u16) -> Result<()> {
         _ => anyhow!("couldn't listen on {addr}: {e}"),
     })?;
 
-    let child_port = free_port()?;
-    let mut child = spawn_child(project, exe, child_port)?;
-    // Hold the child's stdin for as long as we run: the child exits when it
-    // closes. `Child::wait` would otherwise close it before waiting.
-    let _stdin = child.stdin.take();
-    wait_until_ready(&mut child, child_port).await?;
-
+    let server = Server::start(&project, exe).await?;
     println!(
         "  ▲ next.rs {} (dev)\n  - Local: http://localhost:{port}\n",
         env!("CARGO_PKG_VERSION")
     );
 
-    let client: HttpClient = Client::builder(TokioExecutor::new()).build_http();
+    let (state_tx, state) = watch::channel(State::Ready(server.port));
+    let (reloads, _) = broadcast::channel(16);
+    let proxy = Proxy {
+        client: Client::builder(TokioExecutor::new()).build_http(),
+        state,
+        reloads: reloads.clone(),
+    };
+    let supervisor = Supervisor {
+        project,
+        entry,
+        server: Some(server),
+        changes,
+        state: state_tx,
+        reloads,
+    };
     tokio::select! {
-        () = proxy(listener, client, child_port) => Ok(()),
+        () = proxy.run(listener) => Ok(()),
+        result = supervisor.run() => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
-        status = child.wait() => {
-            let status = status?;
-            bail!("the dev server exited unexpectedly ({status})")
-        }
     }
 }
 
-fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .context("couldn't find a free port")?;
-    Ok(listener.local_addr()?.port())
+/// Watches the files the Server build reads: the app's sources, its build.rs
+/// and its Cargo.toml. Sends `()` on every change.
+fn watch_sources(
+    project: &Project,
+    changes: mpsc::UnboundedSender<()>,
+) -> Result<RecommendedWatcher> {
+    let dir = &project.dir;
+    let source_dirs = [dir.join("src"), dir.join("app")];
+    let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
+    let watched = (source_dirs.clone(), files);
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        let Ok(event) = event else { return };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        let (dirs, files) = &watched;
+        let relevant = event
+            .paths
+            .iter()
+            .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)));
+        if relevant {
+            let _ = changes.send(());
+        }
+    })
+    .context("couldn't watch the app's files")?;
+    // The app's folder itself only for its top-level files: watching it
+    // recursively would also watch `target/`.
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .with_context(|| format!("couldn't watch {}", dir.display()))?;
+    for source in source_dirs.iter().filter(|d| d.is_dir()) {
+        watcher
+            .watch(source, RecursiveMode::Recursive)
+            .with_context(|| format!("couldn't watch {}", source.display()))?;
+    }
+    Ok(watcher)
 }
 
-fn spawn_child(project: &Project, exe: &Path, port: u16) -> Result<Child> {
-    Command::new(exe)
-        .args([
+/// What the proxy forwards requests to.
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    /// A rebuild is in progress: requests wait for its server.
+    Building,
+    /// The child server is listening on this port.
+    Ready(u16),
+    /// There is no server to forward to, for this reason.
+    Failed(String),
+}
+
+/// A running child server.
+struct Server {
+    child: Child,
+    port: u16,
+    /// Held for as long as the server runs: the child exits when it closes.
+    /// `Child::wait` would otherwise close it before waiting.
+    _stdin: Option<ChildStdin>,
+}
+
+impl Server {
+    /// Starts `exe` on a free port and waits until it accepts connections.
+    async fn start(project: &Project, exe: &Path) -> Result<Self> {
+        let port = free_port()?;
+        let mut cmd = Command::new(exe);
+        cmd.args([
             "--host",
             "127.0.0.1",
             "--port",
@@ -94,9 +188,50 @@ fn spawn_child(project: &Project, exe: &Path, port: u16) -> Result<Child> {
         .current_dir(&project.dir)
         // The child exits when this pipe closes, so it never outlives us.
         .stdin(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("couldn't start {}", exe.display()))
+        .kill_on_drop(true);
+        // Its own process group, so a Ctrl-C in the terminal reaches only
+        // `cargo next dev`, which then stops the child itself.
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("couldn't start {}", exe.display()))?;
+        let stdin = child.stdin.take();
+        wait_until_ready(&mut child, port).await?;
+        Ok(Self {
+            child,
+            port,
+            _stdin: stdin,
+        })
+    }
+
+    /// Asks the server to shut down (SIGTERM), so that open requests finish,
+    /// and kills it if it hasn't exited in time.
+    async fn stop(mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self
+            .child
+            .id()
+            .and_then(|id| libc::pid_t::try_from(id).ok())
+        {
+            // SAFETY: `kill` has no memory-safety preconditions, and the
+            // child hasn't been reaped, so `pid` is still ours.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let _ = self.child.kill().await;
+    }
+}
+
+fn free_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .context("couldn't find a free port")?;
+    Ok(listener.local_addr()?.port())
 }
 
 async fn wait_until_ready(child: &mut Child, port: u16) -> Result<()> {
@@ -118,51 +253,247 @@ async fn wait_until_ready(child: &mut Child, port: u16) -> Result<()> {
     }
 }
 
-async fn proxy(listener: TcpListener, client: HttpClient, child_port: u16) {
-    loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
+/// Rebuilds and restarts the child server as the app's files change.
+struct Supervisor {
+    project: Project,
+    entry: PathBuf,
+    server: Option<Server>,
+    changes: mpsc::UnboundedReceiver<()>,
+    state: watch::Sender<State>,
+    reloads: broadcast::Sender<()>,
+}
+
+impl Supervisor {
+    async fn run(mut self) -> Result<()> {
+        loop {
+            tokio::select! {
+                change = self.changes.recv() => {
+                    if change.is_none() {
+                        bail!("the file watcher stopped");
+                    }
+                    self.rebuild().await?;
+                }
+                status = server_exit(&mut self.server) => {
+                    self.server = None;
+                    let message = format!("the dev server exited ({status})");
+                    eprintln!("error: {message}; waiting for a change");
+                    self.state.send_replace(State::Failed(message));
+                }
+            }
+        }
+    }
+
+    /// Rebuilds after a change, starting over whenever another change
+    /// arrives mid-build, then swaps the server and reloads open tabs.
+    async fn rebuild(&mut self) -> Result<()> {
+        self.state.send_replace(State::Building);
+        let start = Instant::now();
+        let exe = loop {
+            self.settle().await?;
+            println!("  ○ Compiling...");
+            self.project.write_entry(Entry::HyperDev)?;
+            let mut build = self.project.spawn_build(Entry::HyperDev, &self.entry)?;
+            let outcome = tokio::select! {
+                result = build.finish() => Some(result),
+                Some(()) = self.changes.recv() => None,
+            };
+            match outcome {
+                Some(Ok(exe)) => break exe,
+                Some(Err(e)) => {
+                    // Keep serving the last good server, if there is one.
+                    eprintln!("error: {e:#}; waiting for a change");
+                    self.state.send_replace(match &self.server {
+                        Some(server) => State::Ready(server.port),
+                        None => State::Failed(format!("{e:#}")),
+                    });
+                    return Ok(());
+                }
+                None => {
+                    build.cancel().await;
+                    println!("  ○ A file changed; restarting the build");
+                }
+            }
         };
-        let client = client.clone();
-        tokio::spawn(async move {
-            let service = service_fn(move |req| forward(client.clone(), child_port, req));
-            let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        });
+
+        if let Some(old) = self.server.take() {
+            old.stop().await;
+        }
+        match Server::start(&self.project, &exe).await {
+            Ok(server) => {
+                self.state.send_replace(State::Ready(server.port));
+                self.server = Some(server);
+                // No open tabs is fine.
+                let _ = self.reloads.send(());
+                println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
+            }
+            Err(e) => {
+                eprintln!("error: {e:#}; waiting for a change");
+                self.state.send_replace(State::Failed(format!("{e:#}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until no change has arrived for [`DEBOUNCE`].
+    async fn settle(&mut self) -> Result<()> {
+        loop {
+            match tokio::time::timeout(DEBOUNCE, self.changes.recv()).await {
+                Ok(Some(())) => continue,
+                Ok(None) => bail!("the file watcher stopped"),
+                Err(_) => return Ok(()),
+            }
+        }
     }
 }
 
-async fn forward(
-    client: HttpClient,
-    child_port: u16,
-    mut req: Request<Incoming>,
-) -> Result<Response<ProxyBody>, Infallible> {
-    let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
-    let uri = format!("http://127.0.0.1:{child_port}{path}");
-    *req.uri_mut() = match uri.parse() {
-        Ok(uri) => uri,
-        Err(_) => {
-            return Ok(error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid request path",
-            ));
-        }
-    };
-    Ok(match client.request(req).await {
-        Ok(res) => res.map(|body| body.map_err(Into::into).boxed()),
-        Err(e) => error_response(
-            StatusCode::BAD_GATEWAY,
-            &format!("the dev server didn't answer: {e}"),
-        ),
-    })
+/// Resolves when the running server exits; never, when there is none.
+async fn server_exit(server: &mut Option<Server>) -> ExitStatus {
+    match server {
+        Some(server) => match server.child.wait().await {
+            Ok(status) => status,
+            Err(_) => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
 }
 
-fn error_response(status: StatusCode, message: &str) -> Response<ProxyBody> {
-    let body = Full::new(Bytes::from(format!("cargo next dev: {message}\n")))
+#[derive(Clone)]
+struct Proxy {
+    client: HttpClient,
+    state: watch::Receiver<State>,
+    reloads: broadcast::Sender<()>,
+}
+
+impl Proxy {
+    async fn run(self, listener: TcpListener) {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let proxy = self.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req| proxy.clone().handle(req));
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }
+
+    async fn handle(self, req: Request<Incoming>) -> Result<Response<ProxyBody>, Infallible> {
+        Ok(match req.uri().path() {
+            CLIENT_PATH => {
+                let mut res = full_response(StatusCode::OK, CLIENT_SCRIPT);
+                let headers = res.headers_mut();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static("text/javascript; charset=utf-8"),
+                );
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                res
+            }
+            EVENTS_PATH => self.events(),
+            _ => self.forward(req).await,
+        })
+    }
+
+    /// The SSE stream: one `reload` event each time a rebuilt server is ready.
+    fn events(&self) -> Response<ProxyBody> {
+        // Subscribe now, so every rebuild after this response is seen.
+        let mut reloads = self.reloads.subscribe();
+        let (mut tx, body) = Channel::<Bytes, BoxError>::new(1);
+        tokio::spawn(async move {
+            // A comment first, so the client sees the stream open.
+            if tx
+                .send_data(Bytes::from_static(b": connected\n\n"))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                match reloads.recv().await {
+                    Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+                // An event with no data is never dispatched, so send some.
+                let event = Bytes::from_static(b"event: reload\ndata: {}\n\n");
+                if tx.send_data(event).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(body.boxed())
+            .expect("static response parts are valid")
+    }
+
+    /// Forwards a request to the child server, waiting for it while a
+    /// rebuild is in progress.
+    async fn forward(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+        let (parts, body) = req.into_parts();
+        // Buffered, so that the request can be sent again to a new server.
+        let body = match body.collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(e) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    &format!("couldn't read the request: {e}"),
+                );
+            }
+        };
+        let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+        let mut state = self.state.clone();
+        loop {
+            let port = match state.wait_for(|s| *s != State::Building).await {
+                Ok(s) => match &*s {
+                    State::Ready(port) => *port,
+                    State::Failed(message) => {
+                        return error_response(StatusCode::BAD_GATEWAY, message);
+                    }
+                    State::Building => unreachable!("waited for a server"),
+                },
+                Err(_) => {
+                    return error_response(StatusCode::BAD_GATEWAY, "the dev server stopped");
+                }
+            };
+            let Ok(uri) = format!("http://127.0.0.1:{port}{path}").parse() else {
+                return error_response(StatusCode::BAD_REQUEST, "invalid request path");
+            };
+            let mut req = Request::new(Full::new(body.clone()));
+            *req.method_mut() = parts.method.clone();
+            *req.uri_mut() = uri;
+            *req.headers_mut() = parts.headers.clone();
+            match self.client.request(req).await {
+                Ok(res) => return res.map(|body| body.map_err(Into::into).boxed()),
+                // The server was stopped for a rebuild after this request
+                // picked it: send it to the next one.
+                Err(_) if *state.borrow() != State::Ready(port) => continue,
+                Err(e) => {
+                    return error_response(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("the dev server didn't answer: {e}"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn full_response(status: StatusCode, body: impl Into<Bytes>) -> Response<ProxyBody> {
+    let body = Full::new(body.into())
         .map_err(|never| match never {})
         .boxed();
     let mut res = Response::new(body);
     *res.status_mut() = status;
     res
+}
+
+fn error_response(status: StatusCode, message: &str) -> Response<ProxyBody> {
+    full_response(status, format!("cargo next dev: {message}\n"))
 }
