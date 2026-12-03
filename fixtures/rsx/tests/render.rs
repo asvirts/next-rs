@@ -21,3 +21,29 @@ async fn escapes_text_and_attribute_values_but_not_dangerous_inner_html() {
         "{text}"
     );
 }
+
+#[next_test::test]
+async fn format_strings_read_fields_and_method_calls() {
+    let res = next_test::app!().get("/").await;
+    let text = res.text();
+
+    assert!(
+        text.contains(r#"<p id="fields" title="Ada&#39;s posts">Ada has 2 posts</p>"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"<p id="specs">2.50 {braces} ["one", "two"]</p>"#),
+        "{text}"
+    );
+}
+
+#[next_test::test]
+async fn void_elements_have_no_closing_tag() {
+    let res = next_test::app!().get("/").await;
+    let text = res.text();
+
+    assert!(
+        text.contains(r#"<section id="void"><br><img src="/a.png" alt=""></section>"#),
+        "{text}"
+    );
+}

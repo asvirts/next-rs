@@ -12,7 +12,10 @@ use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Expr, Ident, Lit, LitStr, Token, braced};
 
+mod format;
 mod ssr;
+
+use format::Format;
 
 /// Elements that never have children or a closing tag.
 const VOID_ELEMENTS: &[&str] = &[
@@ -29,7 +32,7 @@ enum Node {
     /// A literal text node, unescaped. Static markup.
     Text(String),
     /// A format-string text node. Dynamic: wrapped in a closure.
-    Format(LitStr),
+    Format(Format),
     /// `{expr}`: any `View`. Dynamic: wrapped in a closure.
     Expr(Expr),
 }
@@ -57,7 +60,7 @@ enum Value {
     /// `true` or `false`: static markup.
     Bool(bool),
     /// A string literal with `{}`: a format string. Dynamic.
-    Format(LitStr),
+    Format(Format),
     /// Any other expression. Dynamic.
     Expr(Expr),
 }
@@ -78,7 +81,7 @@ impl Parse for Node {
         if input.peek(LitStr) {
             let lit: LitStr = input.parse()?;
             return Ok(if is_format(&lit) {
-                Node::Format(lit)
+                Node::Format(Format::parse(&lit)?)
             } else {
                 Node::Text(lit.value())
             });
@@ -203,7 +206,7 @@ fn parse_value(input: ParseStream) -> syn::Result<Value> {
             ref attrs,
         }) if attrs.is_empty() => {
             if is_format(&lit) {
-                Value::Format(lit)
+                Value::Format(Format::parse(&lit)?)
             } else {
                 Value::Str(lit.value())
             }

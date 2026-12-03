@@ -62,10 +62,11 @@ impl Writer {
                 escape(text, false, &mut escaped);
                 self.raw(&escaped);
             }
-            Node::Format(lit) => {
-                let span = lit.span();
+            Node::Format(format) => {
+                let span = format.span();
+                let string = format.to_string_expr();
                 self.stmt(quote_spanned!(span=>
-                    ::next::view::__rsx::text(__out, || ::std::format!(#lit));
+                    ::next::view::__rsx::text(__out, || #string);
                 ));
             }
             Node::Expr(expr) => {
@@ -91,10 +92,11 @@ impl Writer {
                 }
                 Value::Bool(true) => self.raw(&format!(" {name}")),
                 Value::Bool(false) => {}
-                Value::Format(lit) => {
+                Value::Format(format) => {
                     let span = attr.span;
+                    let string = format.to_string_expr();
                     self.stmt(quote_spanned!(span=>
-                        ::next::view::__rsx::attr(__out, #name, || ::std::format!(#lit));
+                        ::next::view::__rsx::attr(__out, #name, || #string);
                     ));
                 }
                 Value::Expr(expr) => {
@@ -110,10 +112,11 @@ impl Writer {
             match html {
                 Value::Str(s) => self.raw(s),
                 Value::Bool(b) => self.raw(&b.to_string()),
-                Value::Format(lit) => {
-                    let span = lit.span();
+                Value::Format(format) => {
+                    let span = format.span();
+                    let string = format.to_string_expr();
                     self.stmt(quote_spanned!(span=>
-                        ::next::view::__rsx::inner_html(__out, || ::std::format!(#lit));
+                        ::next::view::__rsx::inner_html(__out, || #string);
                     ));
                 }
                 Value::Expr(expr) => {
