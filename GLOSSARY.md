@@ -158,6 +158,10 @@ _Avoid_: Deployment ID, version, release
 
 ### Tooling
 
+**App config**:
+The settings that shape how the framework builds and serves one app: which Adapter it deploys to, its URL rules, its cache lifetimes and its client router timings. They are fixed when the app is built.
+_Avoid_: next.config, settings, options
+
 **Agent feedback**:
 A report about a problem with next.rs itself that a coding agent drafts while working on an app. `cargo next feedback` turns it into a prefilled GitHub issue, which a human reviews and submits.
 _Avoid_: Telemetry, crash report, auto-report
