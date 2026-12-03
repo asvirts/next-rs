@@ -95,3 +95,17 @@ _Avoid_: Server function, RPC, endpoint
 **Action ID**:
 The stable name a client uses to call a server action. It stays the same across deploys as long as the function keeps its name and place.
 _Avoid_: Action hash, action key
+
+### Building
+
+**Server build**:
+The compilation of the app crate that serves requests: natively for Vercel and self-hosting, or as wasm32 for Cloudflare Workers. Plain `cargo check` and `cargo test` see this build.
+_Avoid_: Backend build, SSR build
+
+**Islands build**:
+The compilation of the app crate for the browser, under `--cfg next_islands`. It leaves out route files and server-only code, and produces the one WASM bundle that hydrates every island.
+_Avoid_: Client build, frontend build, WASM build
+
+**Build ID**:
+The content hash of the islands bundle. It changes whenever anything the browser runs or links to changes, so an open tab can tell that a deploy has left it behind.
+_Avoid_: Deployment ID, version, release
