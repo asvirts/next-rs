@@ -240,6 +240,8 @@ fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_i
         "pub fn page(params: Params) -> impl View",
         "pub fn layout(children: Children) -> impl View",
         "pub fn layout(params: Params, children: Children) -> impl View",
+        "a page that can fail returns `next::Result<impl View>` instead",
+        "a layout that can fail returns `next::Result<impl View>` instead",
     ] {
         assert!(
             stderr.contains(signature),

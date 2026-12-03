@@ -97,7 +97,8 @@ macro_rules! __page_fn {
                 message = $message,
                 label = "this `page` fn has the wrong signature",
                 note = "a page.rs exports `pub fn page() -> impl View` or `pub fn page(params: Params) -> impl View`",
-                note = "`Params` is the one in the page's folder module: `use super::Params;`"
+                note = "`Params` is the one in the page's folder module: `use super::Params;`",
+                note = "a page that can fail returns `next::Result<impl View>` instead"
             )]
             pub trait Page<A>: $crate::__private::PageFn<$params, A> {}
 
@@ -124,7 +125,8 @@ macro_rules! __layout_fn {
                 message = $message,
                 label = "this `layout` fn has the wrong signature",
                 note = "a layout.rs exports `pub fn layout(children: Children) -> impl View` or `pub fn layout(params: Params, children: Children) -> impl View`",
-                note = "`Params` is the one in the layout's folder module: `use super::Params;`"
+                note = "`Params` is the one in the layout's folder module: `use super::Params;`",
+                note = "a layout that can fail returns `next::Result<impl View>` instead"
             )]
             pub trait Layout<A>: $crate::__private::LayoutFn<$params, A> {}
 
