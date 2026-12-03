@@ -52,6 +52,9 @@ impl TestApp {
     /// Runs `app` on a fresh Test Platform with no files. `next_test::app!()`
     /// does the same for the current crate's app, and serves its `public/`
     /// folder too.
+    // Hidden: not part of the milestone's API (`next_test::app!()` is how an
+    // app gets its TestApp), and nothing uses it yet.
+    #[doc(hidden)]
     pub fn new(app: App) -> Self {
         Self::builder().build(app)
     }
@@ -89,6 +92,10 @@ impl TestApp {
     }
 
     /// Sends any request through the app's Service and returns the response.
+    // Hidden: `request` is out of scope for this milestone (it arrives with
+    // `post_form` and friends). The fixtures use it for their HEAD and 405
+    // tests until the spec adds it.
+    #[doc(hidden)]
     pub async fn request(&self, req: Request<()>) -> TestResponse {
         let mut service = self.service.clone();
         let res = match service.call(req).await {
@@ -179,6 +186,9 @@ impl TestResponse {
     }
 
     /// The body's bytes.
+    // Hidden: not in the milestone's `TestResponse` API. The `public`
+    // fixture uses it for a file that isn't text until the spec adds it.
+    #[doc(hidden)]
     pub fn bytes(&self) -> &[u8] {
         &self.body
     }
