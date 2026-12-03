@@ -11,15 +11,11 @@ use std::time::{Duration, SystemTime};
 
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
-use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use next_server::{App, AppService, BoxFuture, Clock, Env, Platform};
 use tokio::net::TcpListener;
 
-pub use next_server::Mode;
-
-/// How long open connections get to finish after a shutdown signal.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+pub use next_server::{Manifest, Mode};
 
 /// The system clock, with tokio timers.
 #[derive(Debug, Default, Clone, Copy)]
@@ -88,8 +84,17 @@ fn parse_args() -> Result<Options, String> {
 
 /// Serves `app` in `mode` on the address given on the command line
 /// (`--host`, default 127.0.0.1, and `--port`, default 3000), until SIGTERM
-/// or Ctrl-C. Never returns: it exits the process.
+/// or Ctrl-C. Never returns.
 pub fn run(app: App, mode: Mode) -> ! {
+    run_with_manifest(app, mode, Manifest::new())
+}
+
+/// [`run`] with the build manifest that `cargo next build` compiled into the
+/// production entry crate.
+pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
+    // Nothing reads the manifest until it carries the islands bundle and the
+    // app stylesheet.
+    let _ = manifest;
     let opts = parse_args().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(2)
@@ -112,7 +117,22 @@ pub fn run(app: App, mode: Mode) -> ! {
         let listener = TcpListener::bind(opts.addr)
             .await
             .map_err(|e| format!("couldn't listen on {}: {e}", opts.addr))?;
-        serve(listener, app.service(platform(), mode)).await;
+        let shutdown = shutdown_signal();
+        if mode == Mode::Production {
+            let host = match opts.addr.ip() {
+                ip if ip.is_loopback() || ip.is_unspecified() => "localhost".to_owned(),
+                ip => ip.to_string(),
+            };
+            println!(
+                "  ▲ next.rs {}\n  - Local: http://{host}:{}\n",
+                env!("CARGO_PKG_VERSION"),
+                opts.addr.port()
+            );
+        }
+        tokio::select! {
+            () = serve(listener, app.service(platform(), mode)) => {}
+            () = shutdown => {}
+        }
         Ok::<_, String>(())
     });
     if let Err(e) = result {
@@ -122,58 +142,61 @@ pub fn run(app: App, mode: Mode) -> ! {
     std::process::exit(0)
 }
 
-/// Serves `service` on `listener` until SIGTERM or Ctrl-C, then stops
-/// accepting connections and lets open requests finish.
+/// Serves `service` on `listener` until the process ends.
 pub async fn serve(listener: TcpListener, service: AppService) {
-    let graceful = GracefulShutdown::new();
-    let shutdown = shutdown_signal();
-    tokio::pin!(shutdown);
     loop {
-        let (stream, _) = tokio::select! {
-            conn = listener.accept() => match conn {
-                Ok(conn) => conn,
-                Err(e) => {
-                    eprintln!("warning: accept failed: {e}");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                }
-            },
-            () = &mut shutdown => break,
+        let (stream, _) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(e) => {
+                eprintln!("warning: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
         };
         let service = TowerToHyperService::new(service.clone());
-        let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
-        let conn = graceful.watch(conn);
         tokio::spawn(async move {
             // A client hanging up mid-response isn't the server's error.
-            let _ = conn.await;
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
         });
     }
-    drop(listener);
-    // Idle keep-alive connections close at once; busy ones after their
-    // response. A request that never finishes doesn't hold the exit forever.
-    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, graceful.shutdown()).await;
 }
 
-/// Resolves on Ctrl-C or, on Unix, SIGTERM (what process managers and
-/// `cargo next dev` send to stop a server).
-async fn shutdown_signal() {
+/// Listens for SIGTERM and Ctrl-C (SIGINT) and resolves on the first, so the
+/// server exits cleanly under process managers. The handlers are installed
+/// when this is called, not when the future is first polled, so a signal that
+/// arrives as soon as the server says it's ready still shuts it down cleanly.
+/// Call it inside the runtime.
+fn shutdown_signal() -> impl Future<Output = ()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigint = signal(SignalKind::interrupt()).ok();
+        async move {
+            let term = async {
+                match &mut sigterm {
+                    Some(s) => drop(s.recv().await),
+                    None => std::future::pending().await,
+                }
+            };
+            let int = async {
+                match &mut sigint {
+                    Some(s) => drop(s.recv().await),
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
-                () = ctrl_c() => {}
-                _ = term.recv() => {}
+                () = term => {}
+                () = int => {}
             }
-            return;
         }
     }
-    ctrl_c().await;
-}
-
-/// Resolves on Ctrl-C; never, if the handler can't be installed.
-async fn ctrl_c() {
-    if tokio::signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
+    #[cfg(not(unix))]
+    async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }

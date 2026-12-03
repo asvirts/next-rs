@@ -7,6 +7,6 @@ repository.workspace = true
 
 [dependencies]
 hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio", "service", "http1", "server", "server-graceful"] }
+hyper-util = { workspace = true, features = ["tokio", "service"] }
 next-server.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "signal"] }

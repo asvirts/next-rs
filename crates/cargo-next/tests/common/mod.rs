@@ -1,12 +1,6 @@
-//! Helpers shared by the CLI tests: run the real `cargo next` binary against
-//! a generated app and talk to it over raw HTTP, so the tests need no HTTP
-//! client.
-//!
-//! Every run builds into one shared target folder, so only the first run
-//! compiles everything.
+//! Helpers for running the real `cargo next` binary against generated apps.
 
-// Each test file uses its own subset of these helpers.
-#![allow(dead_code)]
+#![allow(dead_code)] // Each test file uses only some of these.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
@@ -25,18 +19,33 @@ pub fn repo_root() -> PathBuf {
         .unwrap()
 }
 
+/// The target folder every CLI test builds into, so only the first run
+/// compiles everything.
+pub fn target_dir() -> PathBuf {
+    repo_root().join("target/cli-tests")
+}
+
 /// `cargo next <args>` in `dir`, building into the shared target folder.
 pub fn cargo_next(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-next"));
     cmd.arg("next")
         .args(args)
         .current_dir(dir)
-        .env("CARGO_TARGET_DIR", repo_root().join("target/cli-tests"));
+        .env("CARGO_TARGET_DIR", target_dir());
     cmd
 }
 
-/// `cargo next new <name>` in `parent`, depending on this checkout's crates.
-/// Returns the app's folder.
+/// Plain `cargo <args>` in `dir`, building into the shared target folder.
+pub fn cargo(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.args(args)
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target_dir());
+    cmd
+}
+
+/// Runs `cargo next new <name>` in `parent` against this checkout's crates
+/// and returns the new app's folder.
 pub fn new_app(parent: &Path, name: &str) -> PathBuf {
     let root = repo_root();
     let out = cargo_next(
@@ -61,10 +70,10 @@ pub fn free_port() -> u16 {
         .port()
 }
 
-/// A raw HTTP/1.1 GET. Returns the head and the body.
+/// A raw HTTP/1.1 GET, so the tests need no HTTP client. Returns the head
+/// and the body.
 pub fn get(port: u16, path: &str) -> (String, String) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    stream.set_read_timeout(Some(BUILD_TIMEOUT)).unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
@@ -76,6 +85,16 @@ pub fn get(port: u16, path: &str) -> (String, String) {
         .split_once("\r\n\r\n")
         .expect("a complete HTTP response");
     (head.to_owned(), body.to_owned())
+}
+
+/// Sends `signal` (`INT`, `TERM`, …) to the process `pid`.
+pub fn kill(pid: u32, signal: &str) {
+    let status = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(pid.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -{signal} {pid} failed");
 }
 
 /// `cargo next dev` running in an app's folder. Dropping it stops it the way

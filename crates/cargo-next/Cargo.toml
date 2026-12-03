@@ -1,6 +1,6 @@
 [package]
 name = "cargo-next"
-description = "The next.rs command line: cargo next new | dev."
+description = "The next.rs command line: cargo next new | dev | build | start."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
