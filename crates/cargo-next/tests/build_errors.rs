@@ -191,6 +191,8 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
         "app/error.rs",
         "app/not_found.rs",
         "app/global_error.rs",
+        "app/template.rs",
+        "app/blog/default.rs",
         "app/blog/forbidden.rs",
         "app/blog/unauthorized.rs",
         "app/api/route.rs",
