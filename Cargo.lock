@@ -289,6 +289,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-rsx"
+version = "0.0.0"
+dependencies = [
+ "insta",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "futf"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
