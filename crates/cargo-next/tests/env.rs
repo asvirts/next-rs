@@ -73,12 +73,13 @@ fn dev_loads_development_env_files_and_restarts_without_a_build_when_one_changes
             ".env.test",
         ],
     );
-    let dev = Dev::start_with_env(&app, &[("REAL_VAR", "real")]);
+    let dev = Dev::launch_with_env(&app, &[("REAL_VAR", "real")]);
     // The files it loaded, highest precedence first, as `next dev` lists them.
     assert_eq!(
         dev.next_line(),
         "  - Environments: .env.development.local, .env.local, .env.development, .env"
     );
+    dev.wait_for_line(|l| l.contains("Ready in"));
 
     let (head, body) = get(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");

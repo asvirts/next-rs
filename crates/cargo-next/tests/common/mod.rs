@@ -370,13 +370,22 @@ pub struct Dev {
 }
 
 impl Dev {
-    /// Starts `cargo next dev` in `app` and waits until it serves.
+    /// Starts `cargo next dev` in `app` and waits until its first build
+    /// serves.
     pub fn start(app: &Path) -> Self {
-        Self::start_with_env(app, &[])
+        let dev = Self::launch(app);
+        dev.wait_for_line(|l| l.contains("Ready in"));
+        dev
     }
 
-    /// [`Dev::start`] with the extra environment variables `env`.
-    pub fn start_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
+    /// Starts `cargo next dev` in `app` and returns once it listens, while
+    /// its first build may still be running.
+    pub fn launch(app: &Path) -> Self {
+        Self::launch_with_env(app, &[])
+    }
+
+    /// [`Dev::launch`] with the extra environment variables `env`.
+    pub fn launch_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
         let port = free_port();
         let mut child = cargo_next(app, &["dev", "--port", &port.to_string()])
             .envs(env.iter().copied())

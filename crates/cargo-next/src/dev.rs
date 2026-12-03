@@ -78,25 +78,17 @@ fn client_script() -> String {
 
 pub fn run(port: u16) -> Result<()> {
     let project = Project::discover()?;
-    // Watch before the first build, so that a save during it isn't missed.
-    let (changes_tx, changes) = mpsc::unbounded_channel();
-    let _watcher = watch_sources(&project, changes_tx)?;
-    let entry = project.write_entry(Entry::HyperDev)?;
-    let exe = project.build(Entry::HyperDev, &entry)?;
-
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(project, entry, &exe, port, changes))
+    runtime.block_on(serve(project, port))
 }
 
-async fn serve(
-    project: Project,
-    entry: PathBuf,
-    exe: &Path,
-    port: u16,
-    changes: mpsc::UnboundedReceiver<Change>,
-) -> Result<()> {
+/// Listens on `port` first, so the browser can connect at once, then builds
+/// and starts the server behind the proxy. Requests wait for the first
+/// build, and a failure shows in the overlay as any later one does, so `dev`
+/// stays up until it's stopped.
+async fn serve(project: Project, port: u16) -> Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
@@ -104,11 +96,12 @@ async fn serve(
         }
         _ => anyhow!("couldn't listen on {addr}: {e}"),
     })?;
-
-    let server = Server::start(&project, exe).await?;
+    // Watch before the first build, so that a save during it isn't missed.
+    let (changes_tx, changes) = mpsc::unbounded_channel();
+    let _watcher = watch_sources(&project, changes_tx)?;
     print_banner(&project, port)?;
 
-    let (state_tx, state) = watch::channel(State::Ready(server.port));
+    let (state_tx, state) = watch::channel(State::Building);
     let (reloads, _) = broadcast::channel(16);
     let proxy = Proxy {
         client: Client::builder(TokioExecutor::new()).build_http(),
@@ -117,9 +110,8 @@ async fn serve(
     };
     let supervisor = Supervisor {
         project,
-        entry,
-        exe: Some(exe.to_owned()),
-        server: Some(server),
+        exe: None,
+        server: None,
         changes,
         state: state_tx,
         reloads,
@@ -391,10 +383,10 @@ fn tee(
     })
 }
 
-/// Rebuilds and restarts the child server as the app's files change.
+/// Builds and starts the child server, then rebuilds and restarts it as the
+/// app's files change.
 struct Supervisor {
     project: Project,
-    entry: PathBuf,
     /// The server binary of the latest build; `None` when that build failed.
     exe: Option<PathBuf>,
     server: Option<Server>,
@@ -405,6 +397,10 @@ struct Supervisor {
 
 impl Supervisor {
     async fn run(mut self) -> Result<()> {
+        let start = Instant::now();
+        if self.rebuild().await? {
+            println!("  ✓ Ready in {:.1}s", start.elapsed().as_secs_f64());
+        }
         loop {
             tokio::select! {
                 change = self.changes.recv() => {
@@ -418,7 +414,12 @@ impl Supervisor {
                         _ => self.settle(change).await?,
                     };
                     match change {
-                        Change::Sources => self.rebuild().await?,
+                        Change::Sources => {
+                            let start = Instant::now();
+                            if self.rebuild().await? {
+                                println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
+                            }
+                        }
                         Change::Env => self.restart().await?,
                         Change::Public => self.reload_public(),
                     }
@@ -433,16 +434,16 @@ impl Supervisor {
         }
     }
 
-    /// Rebuilds after a change, starting over whenever another change
-    /// arrives mid-build, then swaps the server and reloads open tabs.
-    async fn rebuild(&mut self) -> Result<()> {
+    /// Builds, starting over whenever a source changes mid-build, then swaps
+    /// the server and reloads open tabs. Returns whether the new server
+    /// started; a failure shows in the overlay.
+    async fn rebuild(&mut self) -> Result<bool> {
         self.state.send_replace(State::Building);
-        let start = Instant::now();
         let exe = loop {
             self.settle(Change::Sources).await?;
             println!("  ○ Compiling...");
-            self.project.write_entry(Entry::HyperDev)?;
-            let mut build = self.project.spawn_build(Entry::HyperDev, &self.entry)?;
+            let entry = self.project.write_entry(Entry::HyperDev)?;
+            let mut build = self.project.spawn_build(Entry::HyperDev, &entry)?;
             let outcome = {
                 let finish = build.finish();
                 tokio::pin!(finish);
@@ -470,7 +471,7 @@ impl Supervisor {
                         old.stop().await;
                     }
                     self.fail(e);
-                    return Ok(());
+                    return Ok(false);
                 }
                 None => {
                     build.cancel().await;
@@ -480,10 +481,7 @@ impl Supervisor {
         };
 
         self.exe = Some(exe.clone());
-        if self.swap_server(&exe).await {
-            println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
-        }
-        Ok(())
+        Ok(self.swap_server(&exe).await)
     }
 
     /// Restarts the server without a build, so it reads the `.env` files

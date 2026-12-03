@@ -1,7 +1,7 @@
 //! The app crate `cargo next` runs in, its generated entry crates, and
 //! building them.
 
-use std::io::{BufRead as _, BufReader, IsTerminal as _};
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -309,29 +309,9 @@ impl Project {
         Ok(dir)
     }
 
-    /// Builds the entry crate in `dir` and returns the server binary's path.
-    pub fn build(&self, entry: Entry, dir: &Path) -> Result<PathBuf> {
-        let mut child = self
-            .build_command(entry, dir)
-            .spawn()
-            .context("couldn't run `cargo build`")?;
-
-        let bin = self.bin_name(entry);
-        let mut exe = None;
-        let stdout = child.stdout.take().expect("stdout is piped");
-        for line in BufReader::new(stdout).lines() {
-            read_build_message(&line?, &bin, &mut exe, &mut Vec::new());
-        }
-        let status = child.wait()?;
-        if !status.success() {
-            bail!("the build failed");
-        }
-        exe.ok_or_else(|| anyhow!("cargo built no `{bin}` binary"))
-    }
-
-    /// Starts building the entry crate in `dir` in the background, like
-    /// [`Project::build`], as a [`Build`] that can be cancelled. A failed
-    /// build's error is a [`BuildFailure`].
+    /// Starts building the entry crate in `dir` in the background, as a
+    /// [`Build`] that can be cancelled. A failed build's error is a
+    /// [`BuildFailure`].
     pub fn spawn_build(&self, entry: Entry, dir: &Path) -> Result<Build> {
         let mut cmd = tokio::process::Command::from(self.build_command(entry, dir));
         // Captured as well as printed: a build script's errors reach only

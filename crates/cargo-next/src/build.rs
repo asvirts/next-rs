@@ -2,10 +2,10 @@
 //! and write it, with its static files, to the hyper output folder.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 
 use crate::project::{Entry, Project};
 
@@ -22,7 +22,7 @@ pub fn build(project: &Project) -> Result<()> {
     // output is dated from when the build started.
     let started = SystemTime::now();
     let entry = project.write_entry(Entry::HyperProd)?;
-    let exe = project.build(Entry::HyperProd, &entry)?;
+    let exe = compile(project, &entry)?;
 
     let out = project.hyper_output_dir();
     if out.exists() {
@@ -50,6 +50,24 @@ pub fn build(project: &Project) -> Result<()> {
 
     eprintln!("   ✓ Built {}", out.display());
     Ok(())
+}
+
+/// Builds the production entry crate in `entry` and returns the server
+/// binary's path. Ctrl-C stops the build, with cargo's compilers.
+fn compile(project: &Project, entry: &Path) -> Result<PathBuf> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut build = project.spawn_build(Entry::HyperProd, entry)?;
+        tokio::select! {
+            exe = build.finish() => exe,
+            _ = tokio::signal::ctrl_c() => {
+                build.cancel().await;
+                bail!("the build was interrupted")
+            }
+        }
+    })
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
