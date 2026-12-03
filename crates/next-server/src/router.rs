@@ -2,7 +2,7 @@
 //! methods a page answers, and the built-in 404.
 
 use http::{Method, Response, StatusCode, Uri};
-use next_view::{AnyView, Html, View as _};
+use next_view::{Children, Html, Render, View as _, ViewFn};
 
 use crate::{App, Body, Mode, responses};
 
@@ -13,12 +13,15 @@ const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
 pub struct Page {
-    render: Box<dyn FnOnce() -> AnyView + Send>,
+    render: Box<dyn FnOnce(&mut Render) -> Children + Send>,
 }
 
 impl Page {
-    /// A page that `render` renders inside its layouts.
-    pub fn new(render: impl FnOnce() -> AnyView + Send + 'static) -> Self {
+    /// A page that `render` starts on a [`Render`]: the page first, then each
+    /// layout from the innermost out, each given the `Children` the one
+    /// before returned. It returns the root layout's. Every part runs
+    /// concurrently from the moment it starts.
+    pub fn new(render: impl FnOnce(&mut Render) -> Children + Send + 'static) -> Self {
         Self {
             render: Box::new(render),
         }
@@ -35,15 +38,15 @@ impl std::fmt::Debug for Page {
 /// pages, then the built-in 404. `public/` files and middleware slot in
 /// before the pages later. A HEAD gets the response a GET would, without the
 /// body.
-pub(crate) fn handle(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
-    let mut res = respond(app, mode, method, uri);
+pub(crate) async fn handle(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
+    let mut res = respond(app, mode, method, uri).await;
     if method == Method::HEAD {
         *res.body_mut() = Body::empty();
     }
     res
 }
 
-fn respond(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
+async fn respond(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
     if let Some(location) = without_trailing_slash(uri) {
         return responses::permanent_redirect(&location);
     }
@@ -54,13 +57,20 @@ fn respond(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> 
     if method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page, mode)
+    render(page, mode).await
 }
 
-fn render(page: Page, mode: Mode) -> Response<Body> {
-    let mut out = Html::new();
-    out.raw("<!DOCTYPE html>");
-    (page.render)().render(&mut out);
+/// Renders the page inside its layouts. They all run concurrently inside
+/// this one future, with no spawning, and the document comes out in order.
+async fn render(page: Page, mode: Mode) -> Response<Body> {
+    let mut parts = Render::new();
+    let root = (page.render)(&mut parts);
+    let mut out = parts
+        .finish(ViewFn(move |out: &mut Html| {
+            out.raw("<!DOCTYPE html>");
+            root.render(out);
+        }))
+        .await;
     if mode == Mode::Development {
         out.insert_at_body_end(DEV_SCRIPT);
     }

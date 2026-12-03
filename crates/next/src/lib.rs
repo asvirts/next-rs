@@ -13,6 +13,11 @@
 //!     rsx! { h1 { "Hello from next.rs" } }
 //! }
 //! ```
+//!
+//! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
+//! Every layout, the page and every async component in a request run
+//! concurrently inside the one request future, and the document is still
+//! written in order.
 
 #![warn(missing_docs)]
 

@@ -89,7 +89,7 @@ impl<B> tower_service::Service<Request<B>> for AppService {
         let method = req.method().clone();
         let uri = req.uri().clone();
         Box::pin(WithContext::new(ctx, async move {
-            Ok(router::handle(&app, mode, &method, &uri))
+            Ok(router::handle(&app, mode, &method, &uri).await)
         }))
     }
 }
