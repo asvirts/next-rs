@@ -21,4 +21,4 @@ We chose build.rs because it's the only place that works with plain cargo, `carg
 
 ## Amendment (2026-12-03)
 
-The generated file is `$OUT_DIR/next_routes.rs`, not `$OUT_DIR/routes.rs`: the `next_` prefix keeps it from clashing with a file another build script, or a dependency's, might write to the same `OUT_DIR`. `next::app!()` includes it by that name. Nothing else in this decision changes.
+The generated file is `$OUT_DIR/next_routes.rs`, not `$OUT_DIR/routes.rs`: the `next_` prefix marks the file as next.rs's, so an app whose build.rs writes its own files to `OUT_DIR` can't collide with it. `next::app!()` includes it by that name. Nothing else in this decision changes.
