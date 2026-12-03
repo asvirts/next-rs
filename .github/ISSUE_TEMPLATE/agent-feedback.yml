@@ -1,0 +1,54 @@
+name: Agent feedback
+description: A problem with next.rs that a coding agent ran into and drafted with `cargo next feedback`. Review it before you submit.
+title: "[agent] "
+labels: ["agent-feedback", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A coding agent drafted this report while working on your app (see [ADR-0011](https://github.com/asvirts/next-rs/blob/main/docs/adr/0011-agent-feedback-is-a-prefilled-issue-the-human-submits.md)). **Read it before you submit.** The draft was scrubbed automatically, but only as far as a tool can. Remove anything about your project you don't want public: code, names, paths, URLs or data. Nothing is filed until you click Submit, and you can close this tab to drop it.
+  - type: input
+    id: kind
+    attributes:
+      label: Kind
+      description: "crash, bug, docs or cli"
+      placeholder: bug
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was expected
+      description: And why, such as a doc page, an ADR or Next.js behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Generic steps from `cargo next new`, without your app's code.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround and outcome
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: Filled in by `cargo next feedback`.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: The coding agent that drafted this report.
