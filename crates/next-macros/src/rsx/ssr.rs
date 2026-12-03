@@ -8,9 +8,9 @@
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr};
+use syn::{BinOp, Expr, Ident};
 
-use super::{Element, Node, Nodes, VOID_ELEMENTS, Value};
+use super::{Component, Element, Node, Nodes, VOID_ELEMENTS, Value};
 
 pub fn expand(Nodes(nodes): &Nodes) -> TokenStream {
     let body = Writer::block(nodes);
@@ -77,6 +77,7 @@ impl Writer {
                 ));
             }
             Node::Element(el) => self.element(el),
+            Node::Component(c) => self.component(c),
             Node::If { cond, then, els } => {
                 let cond = wrap_cond(cond);
                 let then = Writer::block(then);
@@ -108,13 +109,49 @@ impl Writer {
         }
     }
 
+    fn component(&mut self, c: &Component) {
+        let path = &c.path;
+        let span = path.span();
+        if let Some(key) = &c.key {
+            self.key(key);
+        }
+        let setters = c.props.iter().map(|(name, value)| {
+            let value = match value {
+                Value::Str(s) => quote!(#s),
+                Value::Bool(b) => quote!(#b),
+                Value::Format(format) => format.to_string_expr(),
+                Value::Expr(expr) => quote!(#expr),
+            };
+            quote!(.#name(|| #value))
+        });
+        let children = (!c.children.is_empty()).then(|| {
+            let body = Writer::block(&c.children);
+            let children = Ident::new("children", span);
+            quote_spanned!(span=>
+                .#children(|| ::next::view::AnyView::new(
+                    ::next::view::ViewFn(move |__out: &mut ::next::view::Html| { #body })
+                ))
+            )
+        });
+        let build = quote_spanned!(span=> build);
+        self.stmt(quote_spanned!(span=>
+            ::next::view::__rsx::view(__out, || (#path)(
+                ::next::view::__rsx::props(&#path) #(#setters)* #children .#build()
+            ));
+        ));
+    }
+
+    fn key(&mut self, key: &Expr) {
+        // The server never reads a key, but its expression still counts as a
+        // use of the values it names.
+        let span = key.span();
+        self.stmt(quote_spanned!(span=> let _ = || { let _ = &(#key); };));
+    }
+
     fn element(&mut self, el: &Element) {
         let tag = &el.tag;
         if let Some(key) = &el.key {
-            // The server never reads a key, but its expression still counts as
-            // a use of the values it names.
-            let span = key.span();
-            self.stmt(quote_spanned!(span=> let _ = || { let _ = &(#key); };));
+            self.key(key);
         }
         self.raw(&format!("<{tag}"));
         for attr in &el.attrs {

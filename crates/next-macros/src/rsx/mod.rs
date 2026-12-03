@@ -10,7 +10,7 @@
 use proc_macro2::{Span, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{Arm, Expr, Ident, Lit, LitStr, Pat, Token, braced};
+use syn::{Arm, Expr, Ident, Lit, LitStr, Pat, Path, Token, braced};
 
 mod format;
 mod ssr;
@@ -54,6 +54,17 @@ enum Node {
         expr: Expr,
         arms: Vec<Arm>,
     },
+    /// `Card { title: .., children.. }` or `components::Card { .. }`.
+    Component(Component),
+}
+
+struct Component {
+    path: Path,
+    props: Vec<(Ident, Value)>,
+    /// `key:`, as on an element.
+    key: Option<Expr>,
+    /// Passed as the `children` prop when there are any.
+    children: Vec<Node>,
 }
 
 struct Element {
@@ -140,21 +151,29 @@ impl Parse for Node {
             return Ok(Node::Expr(expr));
         }
         if input.peek(Ident::peek_any) {
-            let name = Ident::parse_any(input)?;
-            let unraw = name.unraw().to_string();
-            if unraw.starts_with(|c: char| c.is_ascii_uppercase()) {
-                return Err(syn::Error::new(
-                    name.span(),
-                    format!(
-                        "`{unraw}` looks like a component; components (`#[component]`) are not supported yet"
-                    ),
-                ));
+            let mut path = Path::from(Ident::parse_any(input)?);
+            while input.peek(Token![::]) {
+                path.segments.push_punct(input.parse()?);
+                path.segments.push_value(Ident::parse_any(input)?.into());
             }
+            let last = &path.segments.last().expect("a path has a segment").ident;
+            let unraw = last.unraw().to_string();
+            let is_component = unraw.starts_with(|c: char| c.is_ascii_uppercase());
             if !input.peek(syn::token::Brace) {
-                return Err(input.error(format!("expected `{{` after element `{unraw}`")));
+                return Err(input.error(format!("expected `{{` after `{unraw}`")));
             }
             let content;
             braced!(content in input);
+            if is_component {
+                return Ok(Node::Component(parse_component_body(path, &content)?));
+            }
+            if path.segments.len() > 1 {
+                return Err(syn::Error::new(
+                    last.span(),
+                    format!("`{unraw}` isn't a component; component names are PascalCase"),
+                ));
+            }
+            let name = last.clone();
             return Ok(Node::Element(parse_element_body(&name, &content)?));
         }
         Err(input.error("expected an element, a string literal or a `{expression}`"))
@@ -250,6 +269,43 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
         tag,
         attrs,
         inner_html,
+        key,
+        children,
+    })
+}
+
+fn parse_component_body(path: Path, input: ParseStream) -> syn::Result<Component> {
+    let mut props: Vec<(Ident, Value)> = Vec::new();
+    let mut key = None;
+    let mut children = Vec::new();
+    while !input.is_empty() {
+        if is_attr_start(input) {
+            if !children.is_empty() {
+                return Err(input.error("props must come before a component's children"));
+            }
+            if input.peek(LitStr) {
+                return Err(input.error("a prop's name is an identifier, not a string"));
+            }
+            let name = Ident::parse_any(input)?;
+            input.parse::<Token![:]>()?;
+            if name == "key" {
+                key = Some(input.parse()?);
+            } else if props.iter().any(|(p, _)| *p == name) {
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!("the prop `{name}` is passed twice"),
+                ));
+            } else {
+                props.push((name, parse_value(input)?));
+            }
+        } else {
+            children.push(input.parse()?);
+        }
+        let _ = input.parse::<Option<Token![,]>>()?;
+    }
+    Ok(Component {
+        path,
+        props,
         key,
         children,
     })

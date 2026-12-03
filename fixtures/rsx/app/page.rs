@@ -1,5 +1,7 @@
 use next::{View, rsx};
 
+use crate::components::{self, Badge, Card};
+
 struct User {
     name: &'static str,
     posts: Vec<&'static str>,
@@ -15,6 +17,7 @@ pub fn page() -> impl View {
     let featured: Option<&str> = Some("rsx");
     let missing: Option<&str> = None;
     let remaining = todos.len();
+    let labels = ["new", "hot"];
     let hostile = r#"<b>"Tom" & 'Jerry'</b>"#;
     let trusted = "<em>trusted</em>";
     rsx! {
@@ -56,6 +59,18 @@ pub fn page() -> impl View {
                         1 => rsx! { "1 item left" },
                         n => rsx! { "{n} items left" },
                     }
+                }
+            }
+            section { id: "components",
+                Card { title: "Todos", count: 2, subtitle: "today",
+                    footer: rsx! { a { href: "/all", "All todos" } },
+                    for (i, label) in labels.into_iter().enumerate() {
+                        Badge { key: i, label: label }
+                    }
+                }
+                components::Divider {}
+                Card { title: String::from("Empty"), count: 0, compact: true, level: 3,
+                    tags: vec!["a".to_owned(), "b".to_owned()],
                 }
             }
             section { id: "void",

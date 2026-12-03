@@ -7,6 +7,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::parse_macro_input;
 
+mod component;
 mod rsx;
 mod test;
 
@@ -29,6 +30,34 @@ mod test;
 pub fn rsx(input: TokenStream) -> TokenStream {
     let nodes = parse_macro_input!(input as rsx::Nodes);
     rsx::expand(nodes).into()
+}
+
+/// Declares a component: a PascalCase fn whose args are its props, called
+/// from `rsx!` as `Name { prop: value, children.. }`.
+///
+/// ```ignore
+/// #[component]
+/// pub fn Card(
+///     #[prop(into)] title: String,                // takes anything `Into<String>`
+///     #[prop(optional)] subtitle: Option<String>, // omittable; passed as a `String`
+///     #[prop(default = 2)] level: u8,             // omittable; `2` when omitted
+///     children: Children,                         // the call's child nodes
+/// ) -> impl View {
+///     rsx! { section { h2 { "{title}" } {children} } }
+/// }
+/// ```
+///
+/// A prop is required unless it has `#[prop(optional)]` (the type's default
+/// when omitted; an `Option<T>` prop is then passed as a `T`) or
+/// `#[prop(default)]` / `#[prop(default = value)]`. `#[prop(into)]` accepts
+/// any value that converts into the prop's type. `children` may be omitted
+/// and is then empty. A sync component is a Shared component.
+#[proc_macro_attribute]
+pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as syn::ItemFn);
+    component::expand(attr.into(), func)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 /// Expands to this crate's app running on a Test Platform, as a

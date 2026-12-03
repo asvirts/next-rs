@@ -146,6 +146,22 @@ impl AnyView {
     }
 }
 
+/// An empty view, which is what a component's `children` are when the call
+/// passes none.
+impl Default for AnyView {
+    fn default() -> Self {
+        Self::new(())
+    }
+}
+
+/// An `rsx!` block converts into an `AnyView`, so a `#[prop(into)]` view prop
+/// takes one as is.
+impl<F: FnOnce(&mut Html) + Send + 'static> From<ViewFn<F>> for AnyView {
+    fn from(view: ViewFn<F>) -> Self {
+        Self::new(view)
+    }
+}
+
 impl View for AnyView {
     fn render(self, out: &mut Html) {
         (self.0)(out)
@@ -233,6 +249,7 @@ impl<T: AttrValue> AttrValue for Option<T> {
 #[doc(hidden)]
 pub mod __rsx {
     use std::fmt::{Display, Write as _};
+    use std::marker::PhantomData;
 
     use super::{AttrValue, Html, View};
 
@@ -260,6 +277,93 @@ pub mod __rsx {
     /// Writes `dangerous_inner_html: value` as is.
     pub fn inner_html<H: Display>(out: &mut Html, f: impl FnOnce() -> H) {
         let _ = write!(out.buf, "{}", f());
+    }
+
+    /// A `#[component]`'s props struct, which `rsx!` fills through its
+    /// builder.
+    pub trait Props {
+        /// The builder with every prop unset.
+        type Builder;
+
+        /// Starts building the props.
+        fn builder() -> Self::Builder;
+    }
+
+    /// The props builder of the component `f`, found from its signature so
+    /// `rsx!` needs only the component's name or path.
+    pub fn props<P: Props, V>(_f: &impl FnOnce(P) -> V) -> P::Builder {
+        P::builder()
+    }
+
+    /// A builder slot for the prop `Name` that the call hasn't set.
+    pub struct Missing<Name>(PhantomData<Name>);
+
+    impl<Name> Missing<Name> {
+        /// The unset slot.
+        pub const fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    impl<Name> Default for Missing<Name> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// A builder slot that holds a prop's value.
+    pub struct Set<T>(pub T);
+
+    /// A slot that must be set: a prop declared without `optional` or
+    /// `default`. A call that misses one fails at `build()`, and the error
+    /// names the slot's type, `Missing<prop_name>`.
+    pub trait Required<T> {
+        /// The prop's value.
+        fn take(self) -> T;
+    }
+
+    impl<T> Required<T> for Set<T> {
+        fn take(self) -> T {
+            self.0
+        }
+    }
+
+    /// A slot that falls back to a default when the call leaves it unset.
+    pub trait OrDefault<T> {
+        /// The prop's value, or `default()` if unset.
+        fn or_else(self, default: impl FnOnce() -> T) -> T;
+    }
+
+    impl<T> OrDefault<T> for Set<T> {
+        fn or_else(self, _: impl FnOnce() -> T) -> T {
+            self.0
+        }
+    }
+
+    impl<T, Name> OrDefault<T> for Missing<Name> {
+        fn or_else(self, default: impl FnOnce() -> T) -> T {
+            default()
+        }
+    }
+
+    /// Converts a prop expression, which `rsx!` wraps in a closure, into the
+    /// prop's declared type `T` (ADR-0002, decision 9 of #9).
+    ///
+    /// `Marker` lets several conversions coexist without overlapping. Today
+    /// there is one, [`Once`]: a plain `T` prop is read once. Islands will add
+    /// a second, for `Signal<T>` props that stay live.
+    pub trait IntoProp<T, Marker> {
+        /// The prop's value.
+        fn into_prop(self) -> T;
+    }
+
+    /// The [`IntoProp`] marker for a plain prop, read once.
+    pub struct Once;
+
+    impl<T, F: FnOnce() -> T> IntoProp<T, Once> for F {
+        fn into_prop(self) -> T {
+            self()
+        }
     }
 }
 
