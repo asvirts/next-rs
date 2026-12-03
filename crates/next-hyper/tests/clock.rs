@@ -2,12 +2,12 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use next_hyper::platform;
+use next_hyper::{Mode, platform};
 
 #[test]
 fn now_is_the_system_time() {
     let before = SystemTime::now();
-    let now = platform().clock().now();
+    let now = platform(Mode::Production).clock().now();
     let after = SystemTime::now();
     assert!(
         before <= now && now <= after,
@@ -18,6 +18,9 @@ fn now_is_the_system_time() {
 #[tokio::test]
 async fn sleep_waits_on_a_tokio_timer() {
     let start = Instant::now();
-    platform().clock().sleep(Duration::from_millis(20)).await;
+    platform(Mode::Production)
+        .clock()
+        .sleep(Duration::from_millis(20))
+        .await;
     assert!(start.elapsed() >= Duration::from_millis(20));
 }

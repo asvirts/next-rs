@@ -9,7 +9,10 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use common::{BUILD_TIMEOUT, cargo, cargo_next, free_port, get, kill, new_app, target_dir};
+use common::{
+    BUILD_TIMEOUT, add_public_files, assert_serves_public_files, cargo, cargo_next, free_port, get,
+    kill, new_app, target_dir,
+};
 
 /// What `cargo next build` prints when it builds, and so what `start` prints
 /// when it has to build first.
@@ -98,8 +101,7 @@ async fn dump_home() {
 fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "shipit");
-    std::fs::create_dir(app.join("public")).unwrap();
-    std::fs::write(app.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    add_public_files(&app);
     add_document_dump_test(&app);
 
     // `cargo next build` writes the server binary and `static/` to the
@@ -112,9 +114,12 @@ fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     let binary = output.join(format!("shipit{}", std::env::consts::EXE_SUFFIX));
     assert!(binary.is_file(), "no server binary at {}", binary.display());
     assert_eq!(
-        std::fs::read_to_string(output.join("static/robots.txt")).unwrap(),
-        "User-agent: *\n"
+        std::fs::read_to_string(output.join("static/images/logo.svg")).unwrap(),
+        r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#
     );
+    // The server reads `static/`, not the app's `public/`: an edit to the
+    // output (which `start` doesn't check for staleness) shows up.
+    std::fs::write(output.join("static/robots.txt"), "User-agent: static\n").unwrap();
 
     // The document TestApp renders for `/`.
     let doc_path = tmp.path().join("home.html");
@@ -136,6 +141,7 @@ fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     let (head, body) = get(server.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(body, expected);
+    assert_serves_public_files(server.port, "User-agent: static\n");
     let (status, stderr) = server.stop();
     assert!(status.success(), "start exited with {status}:\n{stderr}");
     assert!(
