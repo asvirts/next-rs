@@ -124,3 +124,13 @@ async fn components_take_each_prop_kind_and_children() {
         "{text}"
     );
 }
+
+#[next_test::test]
+async fn the_whole_page_matches_its_snapshot() {
+    let res = next_test::app!().get("/").await;
+
+    assert_eq!(res.status(), 200);
+    // One tag per line, so the snapshot reads and diffs well. Switch to the
+    // normalised `res.html()` once `Document` implements `Display` (#50).
+    insta::assert_snapshot!(res.text().replace("><", ">\n<"));
+}
