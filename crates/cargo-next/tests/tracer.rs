@@ -37,6 +37,13 @@ fn new_then_test_then_dev_serves_the_home_page() {
     ] {
         assert!(app.join(file).is_file(), "missing {file}");
     }
+    // Local .env files hold secrets, so git ignores them, as in a new Next
+    // app.
+    let gitignore = std::fs::read_to_string(app.join(".gitignore")).unwrap();
+    assert!(
+        gitignore.lines().any(|line| line == ".env*.local"),
+        "{gitignore}"
+    );
 
     // It refuses a folder that already has files in it.
     let again = cargo_next(
