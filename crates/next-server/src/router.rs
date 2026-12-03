@@ -4,7 +4,11 @@
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{AnyView, Html, View as _};
 
-use crate::{App, Body, responses};
+use crate::{App, Body, Mode, responses};
+
+/// The script `cargo next dev` serves, which reloads the page when the app is
+/// rebuilt. Only documents from the dev entry load it.
+const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
 
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
@@ -31,15 +35,15 @@ impl std::fmt::Debug for Page {
 /// pages, then the built-in 404. `public/` files and middleware slot in
 /// before the pages later. A HEAD gets the response a GET would, without the
 /// body.
-pub(crate) fn handle(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
-    let mut res = respond(app, method, uri);
+pub(crate) fn handle(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
+    let mut res = respond(app, mode, method, uri);
     if method == Method::HEAD {
         *res.body_mut() = Body::empty();
     }
     res
 }
 
-fn respond(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
+fn respond(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
     if let Some(location) = without_trailing_slash(uri) {
         return responses::permanent_redirect(&location);
     }
@@ -50,13 +54,16 @@ fn respond(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
     if method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page)
+    render(page, mode)
 }
 
-fn render(page: Page) -> Response<Body> {
+fn render(page: Page, mode: Mode) -> Response<Body> {
     let mut out = Html::new();
     out.raw("<!DOCTYPE html>");
     (page.render)().render(&mut out);
+    if mode == Mode::Development {
+        out.insert_at_body_end(DEV_SCRIPT);
+    }
     responses::document(StatusCode::OK, out.into_string())
 }
 
