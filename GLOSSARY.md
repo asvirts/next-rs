@@ -50,6 +50,10 @@ _Avoid_: Environment, host, runtime
 One host service the Platform provides: time, static files, environment variables and secrets, the data cache, the response cache, or work that continues after the response.
 _Avoid_: Binding, service, provider
 
+**Test Platform**:
+The Platform an app's tests run on: a clock the test moves forward by hand, caches that start empty and can be inspected, the test environment's variables, and background work that finishes before a response is handed back.
+_Avoid_: Mock platform, fake host, test harness
+
 ### Routing
 
 **Route**:
