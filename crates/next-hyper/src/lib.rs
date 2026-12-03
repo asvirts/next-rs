@@ -136,6 +136,11 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
     // Nothing reads the manifest until it carries the islands bundle and the
     // app stylesheet.
     let _ = manifest;
+    // The framework logs through `tracing`: a failed page's full error goes
+    // to stderr next to the digest its 500 shows.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let opts = parse_args().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(2)

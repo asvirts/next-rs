@@ -1,10 +1,10 @@
 //! The request pipeline: the trailing-slash redirect, `public/` files, page
-//! routing, the methods a page answers, and the built-in 404.
+//! routing, the methods a page answers, and the built-in 404 and 500.
 
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{Children, Html, Render, View as _, ViewFn};
 
-use crate::{App, Body, Files, Mode, public, responses};
+use crate::{App, Body, Files, Mode, failure, public, responses};
 
 /// The script `cargo next dev` serves, which reloads the page when the app is
 /// rebuilt. Only documents from the dev entry load it.
@@ -89,10 +89,19 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
             root.render(out);
         }))
         .await;
+    // A page, layout or component that returned `Err` failed the whole page.
+    let status = match out.take_failure() {
+        None => StatusCode::OK,
+        Some(error) => {
+            out = failure::server_error(&error, mode);
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    // The dev script reloads an error page too, once the fix is built.
     if mode == Mode::Development {
         out.insert_at_body_end(DEV_SCRIPT);
     }
-    responses::document(StatusCode::OK, out.into_string())
+    responses::document(status, out.into_string())
 }
 
 /// Where a path that ends in `/` redirects to: the same path and query

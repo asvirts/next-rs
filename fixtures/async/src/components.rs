@@ -18,3 +18,11 @@ pub async fn Delayed(ms: u64, label: &'static str) -> impl View {
         .as_millis();
     rsx! { li { class: "delayed", data_now: now, {label} } }
 }
+
+/// Sleeps for `ms`, then fails with `message`.
+#[component]
+pub async fn Failing(ms: u64, message: &'static str) -> next::Result<impl View> {
+    crate::sleep_ms(ms).await;
+    Err::<(), _>(std::io::Error::other(message))?;
+    Ok(rsx! { p { "never shown" } })
+}

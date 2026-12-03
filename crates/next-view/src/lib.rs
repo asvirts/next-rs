@@ -11,8 +11,10 @@
 
 use std::fmt::Write as _;
 
+mod error;
 mod render;
 
+pub use error::{Error, Result};
 use render::Hole;
 pub use render::{AsyncView, Awaited, IntoView, Ready, Render};
 
@@ -37,6 +39,9 @@ pub struct Html {
     body_end: Option<usize>,
     /// The async parts not filled in yet, each with where it goes in `buf`.
     holes: Vec<(usize, Hole)>,
+    /// The first error a view failed with, if any did, with how many holes
+    /// came before it, so it can be ordered against failures in the holes.
+    failure: Option<(usize, Error)>,
 }
 
 impl std::fmt::Debug for Html {
@@ -44,6 +49,7 @@ impl std::fmt::Debug for Html {
         f.debug_struct("Html")
             .field("buf", &self.buf)
             .field("holes", &self.holes.len())
+            .field("failure", &self.failure.as_ref().map(|(_, e)| e))
             .finish_non_exhaustive()
     }
 }
@@ -111,6 +117,20 @@ impl Html {
         escape_into(&mut self.buf, value, true);
     }
 
+    /// Records that a view failed with `error`. The render goes on, but the
+    /// framework answers with an error page instead of this markup. Only the
+    /// first failure, in document order, is kept, counting those in async
+    /// parts where the part is placed.
+    pub fn fail(&mut self, error: Error) {
+        self.failure.get_or_insert((self.holes.len(), error));
+    }
+
+    /// The first error a view failed with, which the framework renders
+    /// instead of the page.
+    pub fn take_failure(&mut self) -> Option<Error> {
+        self.failure.take().map(|(_, error)| error)
+    }
+
     /// The markup written so far, without the async parts still to fill in.
     pub fn as_str(&self) -> &str {
         &self.buf
@@ -144,7 +164,7 @@ fn escape_into(out: &mut String, s: &str, attr: bool) {
 /// Something that renders to HTML on the server.
 ///
 /// Every `rsx!` block is a `View`, and so are strings and numbers (as escaped
-/// text), `()`, `Option<V>` and [`AnyView`].
+/// text), `()`, `Option<V>`, `next::Result<V>` and [`AnyView`].
 pub trait View {
     /// Writes this view's markup into `out`.
     fn render(self, out: &mut Html);
@@ -194,6 +214,18 @@ impl<V: View> View for Option<V> {
     fn render(self, out: &mut Html) {
         if let Some(v) = self {
             v.render(out);
+        }
+    }
+}
+
+/// A fallible view, which is what a page, layout or component returning
+/// `next::Result<impl View>` gives. An `Err` fails the render
+/// ([`Html::fail`]) and writes nothing.
+impl<V: View> View for Result<V> {
+    fn render(self, out: &mut Html) {
+        match self {
+            Ok(view) => view.render(out),
+            Err(error) => out.fail(error),
         }
     }
 }

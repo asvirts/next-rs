@@ -14,6 +14,12 @@
 //! }
 //! ```
 //!
+//! A page, layout or component that can fail returns
+//! [`next::Result<impl View>`](Result) and uses `?` on any
+//! `std::error::Error`. An `Err` renders the framework's 500: the full error
+//! in dev and tests, and in production only a digest, with the full error
+//! logged next to it.
+//!
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
 //! concurrently inside the one request future, and the document is still
@@ -23,7 +29,7 @@
 
 pub use next_macros::{component, rsx};
 pub use next_server::{App, AppService, Href, Mode, NoRequestContext, Platform, env, platform};
-pub use next_view::{AnyView, Children, View};
+pub use next_view::{AnyView, Children, Error, Result, View};
 
 /// The HTML writer and view types that `rsx!` expands to.
 pub mod view {

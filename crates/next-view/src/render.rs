@@ -89,16 +89,23 @@ impl Html {
 
     /// Appends this markup to `out` with every hole filled in, keeping the
     /// framework's insertion points at the last `</head>` and `</body>`
-    /// written as markup.
+    /// written as markup, and the first failure in document order.
     fn stitch_into(mut self, out: &mut Html) {
         let holes = std::mem::take(&mut self.holes);
+        let mut failure = self.failure.take();
         let mut from = 0;
-        for (at, hole) in holes {
+        for (i, (at, hole)) in holes.into_iter().enumerate() {
             self.copy_into(from..at, out);
+            if failure.as_ref().is_some_and(|(before, _)| *before <= i) {
+                out.fail(failure.take().unwrap().1);
+            }
             hole.take().stitch_into(out);
             from = at;
         }
         self.copy_into(from..self.buf.len(), out);
+        if let Some((_, error)) = failure {
+            out.fail(error);
+        }
     }
 
     fn copy_into(&self, range: std::ops::Range<usize>, out: &mut Html) {

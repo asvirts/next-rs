@@ -1,7 +1,8 @@
-//! The framework's built-in responses: documents, the 404 page, redirects
-//! and 405.
+//! The framework's built-in responses: documents, the 404 and 500 pages,
+//! redirects and 405.
 
 use http::{Response, StatusCode, header};
+use next_view::Html;
 
 use crate::Body;
 
@@ -26,6 +27,34 @@ pub(crate) fn not_found() -> Response<Body> {
          <body><h1>404</h1><p>This page could not be found.</p></body></html>"
             .to_owned(),
     )
+}
+
+/// The start of the built-in 500 document, up to its message.
+const SERVER_ERROR_START: &str = "<!DOCTYPE html><html><head><title>500: Internal Server Error</title></head>\
+     <body><h1>500</h1>";
+
+/// The built-in 500 document as dev and tests see it: the full error.
+pub(crate) fn server_error_with_message(message: &str) -> Html {
+    let mut out = Html::new();
+    out.raw(SERVER_ERROR_START);
+    out.raw("<p>Internal Server Error.</p><pre id=\"__next_error\">");
+    out.text(message);
+    out.raw("</pre></body></html>");
+    out
+}
+
+/// The built-in 500 document as production serves it: only the digest the
+/// full error is logged under, in Next's words.
+pub(crate) fn server_error_with_digest(digest: &str) -> Html {
+    let mut out = Html::new();
+    out.raw(SERVER_ERROR_START);
+    out.raw(
+        "<p>Application error: a server-side exception has occurred \
+         (see the server logs for more information).</p><p>Digest: ",
+    );
+    out.text(digest);
+    out.raw("</p></body></html>");
+    out
 }
 
 /// A 308 to `location`, which must be a path on this site.
