@@ -63,11 +63,20 @@ enum Node {
 
 struct Component {
     path: Path,
-    props: Vec<(Ident, Value)>,
+    props: Vec<(PropName, Value)>,
     /// `key:`, as on an element.
     key: Option<Expr>,
     /// Passed as the `children` prop when there are any.
     children: Vec<Node>,
+}
+
+/// How a component call names a prop.
+enum PropName {
+    /// `title: ..`: the prop the component declares with that name.
+    Ident(Ident),
+    /// `"data-testid": ..`: an HTML attribute, for a component such as `Link`
+    /// that passes attributes through to an element.
+    Attr(LitStr),
 }
 
 struct Element {
@@ -283,7 +292,7 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
 }
 
 fn parse_component_body(path: Path, input: ParseStream) -> syn::Result<Component> {
-    let mut props: Vec<(Ident, Value)> = Vec::new();
+    let mut props: Vec<(PropName, Value)> = Vec::new();
     let mut key = None;
     let mut children = Vec::new();
     while !input.is_empty() {
@@ -292,19 +301,37 @@ fn parse_component_body(path: Path, input: ParseStream) -> syn::Result<Component
                 return Err(input.error("props must come before a component's children"));
             }
             if input.peek(LitStr) {
-                return Err(input.error("a prop's name is an identifier, not a string"));
+                let name: LitStr = input.parse()?;
+                input.parse::<Token![:]>()?;
+                let attr = name.value();
+                check_islands_only(&attr, None, name.span())?;
+                if props
+                    .iter()
+                    .any(|(p, _)| matches!(p, PropName::Attr(p) if p.value() == attr))
+                {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        format!("the attribute `{attr}` is passed twice"),
+                    ));
+                }
+                props.push((PropName::Attr(name), parse_value(input)?));
+                let _ = input.parse::<Option<Token![,]>>()?;
+                continue;
             }
             let name = Ident::parse_any(input)?;
             input.parse::<Token![:]>()?;
             if name == "key" {
                 key = Some(checked(input.parse()?)?);
-            } else if props.iter().any(|(p, _)| *p == name) {
+            } else if props
+                .iter()
+                .any(|(p, _)| matches!(p, PropName::Ident(p) if *p == name))
+            {
                 return Err(syn::Error::new(
                     name.span(),
                     format!("the prop `{name}` is passed twice"),
                 ));
             } else {
-                props.push((name, parse_value(input)?));
+                props.push((PropName::Ident(name), parse_value(input)?));
             }
         } else {
             children.push(input.parse()?);

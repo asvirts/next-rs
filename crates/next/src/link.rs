@@ -97,7 +97,7 @@ impl<H> LinkPropsBuilder<H> {
         self
     }
 
-    fn attr<A: AttrValue>(mut self, name: &str, value: impl FnOnce() -> A) -> Self {
+    fn push_attr<A: AttrValue>(mut self, name: &str, value: impl FnOnce() -> A) -> Self {
         value().write_attr(name, &mut self.attrs);
         self
     }
@@ -114,6 +114,13 @@ impl<H: Required<Href>> LinkPropsBuilder<H> {
     }
 }
 
+/// An attribute named by a string, such as `"data-testid": ..`.
+impl<H> next_view::__rsx::Attributes for LinkPropsBuilder<H> {
+    fn attr<A: AttrValue>(self, name: &str, value: impl FnOnce() -> A) -> Self {
+        self.push_attr(name, value)
+    }
+}
+
 /// A setter for each HTML attribute an `<a>` takes, named as `rsx!` writes it
 /// on an element.
 macro_rules! attributes {
@@ -122,7 +129,7 @@ macro_rules! attributes {
             $(
                 #[doc = concat!("The anchor's `", $name, "` attribute.")]
                 pub fn $method<A: AttrValue>(self, value: impl FnOnce() -> A) -> Self {
-                    self.attr($name, value)
+                    self.push_attr($name, value)
                 }
             )*
         }

@@ -40,3 +40,29 @@ async fn following_each_link_reaches_the_linked_page() {
         assert_eq!(res.html().select("h1").text(), heading, "{href}");
     }
 }
+
+#[next_test::test]
+async fn attributes_and_children_reach_the_anchor() {
+    let res = next_test::app!().get("/").await;
+    let doc = res.html();
+    let about = doc.select("nav a#about");
+    assert_eq!(about.attr("class"), Some("nav current"));
+    assert_eq!(about.attr("aria-current"), Some("page"));
+    assert_eq!(about.attr("title"), Some(r#"About "us""#));
+    assert_eq!(about.attr("hidden"), None);
+    assert_eq!(doc.select("a#about > strong").text(), "About");
+    assert_eq!(about.text(), "About us");
+    assert!(
+        res.text().contains(r#"<a href="/about" id="about" class="nav current" aria-current="page" title="About &quot;us&quot;">"#),
+        "{}",
+        res.text()
+    );
+}
+
+#[next_test::test]
+async fn attributes_named_by_a_string_reach_the_anchor() {
+    let doc = next_test::app!().get("/").await.html();
+    let search = doc.select("a#search");
+    assert_eq!(search.attr("data-testid"), Some("search-link"));
+    assert_eq!(search.attr("data-count"), Some("2"));
+}
