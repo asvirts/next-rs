@@ -22,6 +22,9 @@
 
 #![warn(missing_docs)]
 
+mod link;
+
+pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{App, AppService, Href, Mode, NoRequestContext, Platform, env, platform};
 pub use next_view::{AnyView, Children, Error, Result, View};

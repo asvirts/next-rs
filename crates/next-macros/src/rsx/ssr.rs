@@ -10,7 +10,7 @@ use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, Ident};
 
-use super::{Component, Element, Node, Nodes, VOID_ELEMENTS, Value};
+use super::{Component, Element, Node, Nodes, PropName, VOID_ELEMENTS, Value};
 
 pub fn expand(Nodes(nodes): &Nodes) -> TokenStream {
     let body = Writer::block(nodes);
@@ -115,15 +115,24 @@ impl Writer {
         if let Some(key) = &c.key {
             self.key(key);
         }
-        let setters = c.props.iter().map(|(name, value)| {
+        let mut builder = quote_spanned!(span=> ::next::view::__rsx::props(&#path));
+        for (name, value) in &c.props {
             let value = match value {
                 Value::Str(s) => quote!(#s),
                 Value::Bool(b) => quote!(#b),
                 Value::Format(format) => format.to_string_expr(),
                 Value::Expr(expr) => quote!(#expr),
             };
-            quote!(.#name(|| #value))
-        });
+            builder = match name {
+                PropName::Ident(name) => quote!(#builder.#name(|| #value)),
+                PropName::Attr(name) => {
+                    let span = name.span();
+                    quote_spanned!(span=>
+                        ::next::view::__rsx::Attributes::attr(#builder, #name, || #value)
+                    )
+                }
+            };
+        }
         let children = (!c.children.is_empty()).then(|| {
             let body = Writer::block(&c.children);
             let children = Ident::new("children", span);
@@ -136,7 +145,7 @@ impl Writer {
         let build = quote_spanned!(span=> build);
         self.stmt(quote_spanned!(span=>
             ::next::view::__rsx::view(__out, || (#path)(
-                ::next::view::__rsx::props(&#path) #(#setters)* #children .#build()
+                #builder #children .#build()
             ));
         ));
     }

@@ -29,6 +29,13 @@ fn await_and_try_belong_above_the_macro() {
 fn islands_only_syntax_is_not_supported_yet() {
     assert!(error("button { onclick: move |_| {} }").contains("not supported yet"));
     assert!(error("input { bind_checked: on }").contains("not supported yet"));
+    assert!(error(r#"Link { "onclick": f }"#).contains("not supported yet"));
+}
+
+#[test]
+fn components_take_attributes_named_by_a_string_once() {
+    assert!(syn::parse_str::<Nodes>(r#"Link { href: r, "data-id": 1, "data-x": "y" }"#).is_ok());
+    assert!(error(r#"Link { "data-id": 1, "data-id": 2 }"#).contains("`data-id` is passed twice"));
 }
 
 #[test]
