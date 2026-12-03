@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 
 use crate::overlay::{BuildFailure, Diagnostic};
+use crate::process::terminate;
 
 /// The app crate in the current folder.
 pub struct Project {
@@ -417,18 +418,10 @@ impl Build {
     }
 
     fn stop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self
-            .child
-            .id()
-            .and_then(|id| libc::pid_t::try_from(id).ok())
-        {
-            // SAFETY: `kill` has no memory-safety preconditions. The group is
-            // the build's own (see `spawn_build`), and it hasn't been reaped.
-            unsafe { libc::kill(-pid, libc::SIGTERM) };
-            return;
+        // The whole group: the build's own (see `spawn_build`).
+        if !terminate(self.child.id(), true) {
+            let _ = self.child.start_kill();
         }
-        let _ = self.child.start_kill();
     }
 }
 

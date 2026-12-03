@@ -40,6 +40,7 @@ use next_server::dev::{CLIENT_PATH, EVENTS_PATH};
 
 use crate::env::{self, Mode};
 use crate::overlay::{Crash, Overlay};
+use crate::process::terminate;
 use crate::project::{Entry, Project};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -318,21 +319,12 @@ impl Server {
     /// Asks the server to shut down (SIGTERM), so that open requests finish,
     /// and kills it if it hasn't exited in time.
     async fn stop(mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self
-            .child
-            .id()
-            .and_then(|id| libc::pid_t::try_from(id).ok())
-        {
-            // SAFETY: `kill` has no memory-safety preconditions, and the
-            // child hasn't been reaped, so `pid` is still ours.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-            if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.child.wait())
+        if terminate(self.child.id(), false)
+            && tokio::time::timeout(SHUTDOWN_TIMEOUT, self.child.wait())
                 .await
                 .is_ok()
-            {
-                return;
-            }
+        {
+            return;
         }
         let _ = self.child.kill().await;
     }
@@ -514,8 +506,7 @@ impl Supervisor {
             Ok(server) => {
                 self.state.send_replace(State::Ready(server.port));
                 self.server = Some(server);
-                // No open tabs is fine.
-                let _ = self.reloads.send(());
+                self.reload_tabs();
                 true
             }
             Err(e) => {
@@ -531,16 +522,20 @@ impl Supervisor {
         eprintln!("error: {error:#}; waiting for a change");
         let overlay = Overlay::new(&error, &self.project.dir);
         self.state.send_replace(State::Failed(Arc::new(overlay)));
-        // No open tabs is fine.
-        let _ = self.reloads.send(());
+        self.reload_tabs();
     }
 
     /// Reloads open tabs after a `public/` change: the server reads the
     /// folder on every request, so it needs no restart.
     fn reload_public(&mut self) {
+        self.reload_tabs();
+        println!("  ✓ Reloaded after a change in public/");
+    }
+
+    /// Tells every open tab to reload.
+    fn reload_tabs(&self) {
         // No open tabs is fine.
         let _ = self.reloads.send(());
-        println!("  ✓ Reloaded after a change in public/");
     }
 
     /// Waits until no change has arrived for [`DEBOUNCE`], and returns the
@@ -593,19 +588,11 @@ impl Proxy {
 
     async fn handle(self, req: Request<Incoming>) -> Result<Response<ProxyBody>, Infallible> {
         Ok(match req.uri().path() {
-            CLIENT_PATH => {
-                let mut res = full_response(StatusCode::OK, client_script());
-                let headers = res.headers_mut();
-                headers.insert(
-                    header::CONTENT_TYPE,
-                    header::HeaderValue::from_static("text/javascript; charset=utf-8"),
-                );
-                headers.insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
-                res
-            }
+            CLIENT_PATH => uncached_response(
+                StatusCode::OK,
+                client_script(),
+                "text/javascript; charset=utf-8",
+            ),
             EVENTS_PATH => self.events(),
             _ => self.forward(req).await,
         })
@@ -724,7 +711,17 @@ fn overlay_response(overlay: &Overlay, document: bool) -> Response<ProxyBody> {
     } else {
         (overlay.text(), "text/plain; charset=utf-8")
     };
-    let mut res = full_response(StatusCode::INTERNAL_SERVER_ERROR, body);
+    uncached_response(StatusCode::INTERNAL_SERVER_ERROR, body, content_type)
+}
+
+/// A response the browser mustn't cache, since what `dev` serves changes
+/// with every build.
+fn uncached_response(
+    status: StatusCode,
+    body: impl Into<Bytes>,
+    content_type: &'static str,
+) -> Response<ProxyBody> {
+    let mut res = full_response(status, body);
     let headers = res.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
