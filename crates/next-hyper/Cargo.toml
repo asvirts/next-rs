@@ -9,4 +9,4 @@ repository.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio", "service"] }
 next-server.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "signal"] }
