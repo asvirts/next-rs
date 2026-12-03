@@ -159,10 +159,11 @@ pub fn run(app: App, mode: Mode) -> ! {
 
 /// [`run`] with the build manifest that `cargo next build` compiled into the
 /// production entry crate.
-pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
-    // Nothing reads the manifest until it carries the islands bundle and the
-    // app stylesheet.
-    let _ = manifest;
+pub fn run_with_manifest(app: App, mode: Mode, _manifest: Manifest) -> ! {
+    // Reserved: the manifest is compiled in now so the entry crate's shape is
+    // final (ADR-0010), but nothing reads it until it carries the islands
+    // bundle's URL and the build ID (ADR-0010) and the app stylesheet
+    // (ADR-0018).
     // The framework logs through `tracing`: a failed page's full error goes
     // to stderr next to the digest its 500 shows.
     let _ = tracing_subscriber::fmt()
