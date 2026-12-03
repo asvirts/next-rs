@@ -75,12 +75,16 @@ _Avoid_: API route, endpoint
 ### Rendering
 
 **Shell**:
-The part of a page sent first: everything outside the first Suspense boundaries. The response status and headers are fixed when the shell is sent.
+The part of a page sent first. On a prerendered page it is everything outside its Dynamic boundaries; otherwise it is everything outside the first Suspense boundaries. The response status and headers are fixed when the shell is sent.
 _Avoid_: Initial chunk, static shell, skeleton
 
 **Suspense boundary**:
 A region of a page that is sent with a fallback while its content is still loading, then filled in later in the same response.
 _Avoid_: Loading boundary, hole
+
+**Dynamic boundary**:
+A Suspense boundary whose content can't be known before a request arrives, because it reads the request or uncached data. It is left out of the prerendered shell and rendered for each request.
+_Avoid_: Hole, dynamic hole, postponed boundary
 
 **Error boundary**:
 The region a segment's error page replaces when anything inside it fails.
@@ -105,6 +109,24 @@ _Avoid_: Snapshot, frozen page, bfcache entry
 **Slot**:
 Server-rendered content passed into an island as its children. The island can place, show and hide it, but never re-render it.
 _Avoid_: Donut, hole, portal
+
+### Caching
+
+**Cache entry**:
+A stored result that many requests can share until it is revalidated or expires: the value of a cached function, the HTML of a cached component, or a prerendered page or shell.
+_Avoid_: Cached value, cache item
+
+**Tag**:
+A name attached to Cache entries so they can be revalidated together. An entry built from other entries carries their tags too.
+_Avoid_: Cache key, label
+
+**Prerender**:
+Rendering a page, or its shell, ahead of the requests that will be served it: at build time, or on the first request for that URL.
+_Avoid_: SSG, static render, build-time render
+
+**Revalidate**:
+To mark Cache entries out of date. Other visitors keep getting the old result while a fresh one is made, but the request that revalidated sees the fresh result at once.
+_Avoid_: Purge, invalidate, bust
 
 ### Server actions
 
