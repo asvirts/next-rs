@@ -90,6 +90,18 @@ _Avoid_: Catch block, error page
 Moving to another page of the app without a full page load: only the parts of the page below the layouts the two pages share are replaced, and islands in those layouts keep their state.
 _Avoid_: Client-side navigation, SPA navigation
 
+**Prefetch**:
+Fetching a page's shell before the user navigates to it, so the soft navigation can show something at once.
+_Avoid_: Preload, preview
+
+**Router cache**:
+The browser's store of soft-navigation responses and prefetched shells, reused for later navigations to the same page until they go stale.
+_Avoid_: Client cache, prefetch cache
+
+**Kept page**:
+A page the user navigated away from that stays in memory with its islands still running, so Back or Forward can restore it exactly as it was.
+_Avoid_: Snapshot, frozen page, bfcache entry
+
 **Slot**:
 Server-rendered content passed into an island as its children. The island can place, show and hide it, but never re-render it.
 _Avoid_: Donut, hole, portal
