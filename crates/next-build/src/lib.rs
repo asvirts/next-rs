@@ -144,7 +144,7 @@ mod tests {
         assert!(err.contains("parallel routes"), "{err}");
         assert!(err.contains("intercepting routes"), "{err}");
         assert!(
-            err.contains("`loading.rs` (loading UI) is not supported yet"),
+            err.contains("`loading.rs` (loading states) is not supported yet"),
             "{err}"
         );
         assert!(
