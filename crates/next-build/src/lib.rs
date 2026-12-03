@@ -8,12 +8,15 @@
 
 mod codegen;
 mod names;
+mod public;
 mod scan;
 
 use std::path::{Path, PathBuf};
 
 /// Scans the app's `app/` folder and writes its generated routes into
-/// `OUT_DIR`. Call it from the app's build.rs:
+/// `OUT_DIR`. It also reads the names of the files in `public/`, since a page
+/// and a `public/` file can't serve the same URL. Call it from the app's
+/// build.rs:
 ///
 /// ```ignore
 /// fn main() {
@@ -27,6 +30,12 @@ pub fn routes() {
     let out_dir = PathBuf::from(env("OUT_DIR"));
 
     println!("cargo::rerun-if-changed=app");
+    // Only when it exists: cargo reruns a build script on every build while a
+    // path it watches is missing, which would recompile the app every time.
+    // So a `public/` created later is checked from the next change to `app/`.
+    if manifest_dir.join("public").is_dir() {
+        println!("cargo::rerun-if-changed=public");
+    }
     println!("cargo::rustc-check-cfg=cfg(next_islands)");
 
     match generate(&manifest_dir.join("app")) {
@@ -53,9 +62,11 @@ fn fail(message: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Generates the routes file for the `app/` folder at `app_dir`.
+/// Generates the routes file for the `app/` folder at `app_dir`, checking
+/// its pages against the files in the `public/` folder beside it.
 pub fn generate(app_dir: &Path) -> Result<String, String> {
-    codegen::generate(&scan::scan(app_dir)?)
+    let public_dir = app_dir.with_file_name("public");
+    codegen::generate(&scan::scan(app_dir)?, &public::scan(&public_dir)?)
 }
 
 #[cfg(test)]
@@ -93,5 +104,27 @@ mod tests {
         std::fs::write(dir.path().join("app/page.rs"), "").unwrap();
         let err = generate(&dir.path().join("app")).unwrap_err();
         assert!(err.contains("missing root layout"), "{err}");
+    }
+
+    #[test]
+    fn a_page_and_a_public_file_at_one_url_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/docs/intro")).unwrap();
+        std::fs::write(root.join("app/layout.rs"), "").unwrap();
+        std::fs::write(root.join("app/docs/intro/page.rs"), "").unwrap();
+        std::fs::create_dir_all(root.join("public/docs")).unwrap();
+        std::fs::write(root.join("public/docs/intro"), "").unwrap();
+        std::fs::write(root.join("public/docs/other.txt"), "").unwrap();
+
+        let err = generate(&root.join("app")).unwrap_err();
+        assert!(err.contains("both serve `/docs/intro`"), "{err}");
+        assert!(
+            err.contains(&format!("{}", root.join("public/docs/intro").display())),
+            "{err}"
+        );
+
+        std::fs::remove_file(root.join("public/docs/intro")).unwrap();
+        assert!(generate(&root.join("app")).is_ok());
     }
 }

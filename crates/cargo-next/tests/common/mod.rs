@@ -73,18 +73,85 @@ pub fn free_port() -> u16 {
 /// A raw HTTP/1.1 GET, so the tests need no HTTP client. Returns the head
 /// and the body.
 pub fn get(port: u16, path: &str) -> (String, String) {
+    let (head, body) = get_bytes(port, path);
+    (head, String::from_utf8(body).expect("a UTF-8 body"))
+}
+
+/// [`get`] for a body that may not be text.
+pub fn get_bytes(port: u16, path: &str) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let (head, body) = response
-        .split_once("\r\n\r\n")
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let end = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .expect("a complete HTTP response");
-    (head.to_owned(), body.to_owned())
+    let head = String::from_utf8(response[..end].to_vec()).expect("a UTF-8 head");
+    (head, response[end + 4..].to_vec())
+}
+
+/// The value of the header `name` in a response head, if it's there.
+pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+/// A 1×1 ICO, the bytes of a favicon.
+pub const FAVICON: &[u8] = &[
+    0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0,
+    2, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 255, 255, 0, 0, 0, 0,
+];
+
+/// Writes a favicon, `robots.txt` and a nested file into `app`'s `public/`.
+pub fn add_public_files(app: &Path) {
+    let public = app.join("public");
+    std::fs::create_dir_all(public.join("images")).unwrap();
+    std::fs::write(public.join("favicon.ico"), FAVICON).unwrap();
+    std::fs::write(public.join("robots.txt"), "User-agent: *\n").unwrap();
+    std::fs::write(
+        public.join("images/logo.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+    )
+    .unwrap();
+}
+
+/// Asserts that the server on `port` serves the files [`add_public_files`]
+/// wrote, with their content types. `robots` is the expected `robots.txt`.
+pub fn assert_serves_public_files(port: u16, robots: &str) {
+    let (head, body) = get_bytes(port, "/favicon.ico");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        header(&head, "content-type"),
+        Some("image/x-icon"),
+        "{head}"
+    );
+    assert_eq!(body, FAVICON);
+
+    let (head, body) = get(port, "/robots.txt");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        header(&head, "content-type"),
+        Some("text/plain; charset=utf-8"),
+        "{head}"
+    );
+    assert_eq!(body, robots);
+
+    let (head, body) = get(port, "/images/logo.svg");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        header(&head, "content-type"),
+        Some("image/svg+xml"),
+        "{head}"
+    );
+    assert_eq!(body, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#);
 }
 
 /// Sends `signal` (`INT`, `TERM`, …) to the process `pid`.

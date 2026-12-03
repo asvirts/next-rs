@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Dev, EventStream, get, new_app};
+use common::{Dev, EventStream, add_public_files, assert_serves_public_files, get, new_app};
 
 /// The time between the saves of a burst: long enough for each to arrive as
 /// its own file event, well inside the debounce window.
@@ -116,4 +116,28 @@ fn a_save_during_a_build_cancels_it_and_the_newest_content_wins() {
     assert!(tab.next().starts_with("event: reload\n"));
     let (_, body) = get(dev.port, "/");
     assert!(body.contains("<h1>Newer</h1>"), "{body}");
+}
+
+#[test]
+fn public_files_are_served_live_and_an_edit_reloads_without_a_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "statics");
+    add_public_files(&app);
+    let dev = Dev::start(&app);
+    assert_serves_public_files(dev.port, "User-agent: *\n");
+
+    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    std::fs::write(app.join("public/robots.txt"), "User-agent: edited\n").unwrap();
+    // A rebuild would print "Compiling" before its reload; a `public/` change
+    // only reloads.
+    let line = dev.wait_for_line(|l| l.contains("Compiling") || l.contains("public/"));
+    assert!(
+        !line.contains("Compiling"),
+        "a public/ edit started a build: {line}"
+    );
+    assert!(tab.next().starts_with("event: reload\n"));
+
+    let (head, body) = get(dev.port, "/robots.txt");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "User-agent: edited\n");
 }

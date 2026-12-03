@@ -87,11 +87,18 @@ pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn test_app(input: TokenStream) -> TokenStream {
     let app_crate = test::app_crate_path();
-    if input.is_empty() {
-        return quote!(::next_test::TestApp::new(#app_crate::__next_app())).into();
-    }
-    let builder = parse_macro_input!(input as syn::Expr);
-    quote!(::next_test::TestAppBuilder::build(#builder, #app_crate::__next_app())).into()
+    let builder = if input.is_empty() {
+        quote!(::next_test::TestApp::builder())
+    } else {
+        let builder = parse_macro_input!(input as syn::Expr);
+        quote!(#builder)
+    };
+    quote!(::next_test::__private::app(
+        #builder,
+        #app_crate::__next_app(),
+        ::core::env!("CARGO_MANIFEST_DIR"),
+    ))
+    .into()
 }
 
 /// Runs an `async fn` test on a current-thread runtime with a fresh Test
