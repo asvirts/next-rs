@@ -73,10 +73,25 @@ pub fn free_port() -> u16 {
 /// A raw HTTP/1.1 GET, so the tests need no HTTP client. Returns the head
 /// and the body.
 pub fn get(port: u16, path: &str) -> (String, String) {
+    raw_get(port, path, "")
+}
+
+/// A raw HTTP/1.1 GET for a document, as a browser's navigation sends it
+/// (`Accept: text/html`). Returns the head and the body.
+pub fn get_document(port: u16, path: &str) -> (String, String) {
+    raw_get(
+        port,
+        path,
+        "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n",
+    )
+}
+
+/// A GET with `headers` (each line ending in CRLF) added to the request.
+fn raw_get(port: u16, path: &str, headers: &str) -> (String, String) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();

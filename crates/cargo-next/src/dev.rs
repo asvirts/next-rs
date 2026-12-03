@@ -5,10 +5,12 @@
 //! and restarted behind it while requests wait. Open tabs load a small dev
 //! script that listens for reload events on an SSE stream the proxy serves.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -24,10 +26,13 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
 
+use crate::overlay::{Crash, Overlay};
 use crate::project::{Entry, Project};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -50,6 +55,13 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Where the proxy serves the dev script. The dev entry's documents load it
 /// (`next-server` writes the tag).
 const CLIENT_PATH: &str = "/_next/dev/client.js";
+
+/// How many of a child server's last output lines the overlay shows when it
+/// crashes.
+const OUTPUT_LINES: usize = 50;
+
+/// How long a crashed child server's output has to drain into the overlay.
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Where the proxy serves the SSE stream the dev script listens to.
 const EVENTS_PATH: &str = "/_next/dev/events";
@@ -160,8 +172,9 @@ enum State {
     Building,
     /// The child server is listening on this port.
     Ready(u16),
-    /// There is no server to forward to, for this reason.
-    Failed(String),
+    /// The last build failed or its server crashed: documents get this
+    /// overlay until a later build succeeds.
+    Failed(Arc<Overlay>),
 }
 
 /// A running child server.
@@ -171,10 +184,15 @@ struct Server {
     /// Held for as long as the server runs: the child exits when it closes.
     /// `Child::wait` would otherwise close it before waiting.
     _stdin: Option<ChildStdin>,
+    /// The end of what it printed, for the overlay if it crashes.
+    output: OutputTail,
+    /// The tasks copying its stdout and stderr to ours.
+    tees: Vec<JoinHandle<()>>,
 }
 
 impl Server {
     /// Starts `exe` on a free port and waits until it accepts connections.
+    /// If it exits first, the error is a [`Crash`].
     async fn start(project: &Project, exe: &Path) -> Result<Self> {
         let port = free_port()?;
         let mut cmd = Command::new(exe);
@@ -188,6 +206,9 @@ impl Server {
         .current_dir(&project.dir)
         // The child exits when this pipe closes, so it never outlives us.
         .stdin(Stdio::piped())
+        // Copied to ours, and the end kept for the overlay.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
         // Its own process group, so a Ctrl-C in the terminal reaches only
         // `cargo next dev`, which then stops the child itself.
@@ -196,13 +217,61 @@ impl Server {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("couldn't start {}", exe.display()))?;
-        let stdin = child.stdin.take();
-        wait_until_ready(&mut child, port).await?;
-        Ok(Self {
+        let output = OutputTail::default();
+        let tees = [
+            child
+                .stdout
+                .take()
+                .map(|out| tee(out, output.clone(), false)),
+            child
+                .stderr
+                .take()
+                .map(|err| tee(err, output.clone(), true)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut server = Self {
+            _stdin: child.stdin.take(),
             child,
             port,
-            _stdin: stdin,
-        })
+            output,
+            tees,
+        };
+        server.wait_until_ready().await?;
+        Ok(server)
+    }
+
+    async fn wait_until_ready(&mut self) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Err(self.crash(status, true).await.into());
+            }
+            if tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            if start.elapsed() > STARTUP_TIMEOUT {
+                bail!("the dev server didn't start listening within {STARTUP_TIMEOUT:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Describes this server's exit with `status`, once the rest of its
+    /// output has arrived.
+    async fn crash(&mut self, status: ExitStatus, during_startup: bool) -> Crash {
+        for tee in self.tees.drain(..) {
+            let _ = tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, tee).await;
+        }
+        Crash {
+            status,
+            during_startup,
+            output: self.output.text(),
+        }
     }
 
     /// Asks the server to shut down (SIGTERM), so that open requests finish,
@@ -234,23 +303,43 @@ fn free_port() -> Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-async fn wait_until_ready(child: &mut Child, port: u16) -> Result<()> {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            bail!("the dev server exited during startup ({status})");
+/// The last [`OUTPUT_LINES`] lines a child server printed.
+#[derive(Clone, Default)]
+struct OutputTail(Arc<Mutex<VecDeque<String>>>);
+
+impl OutputTail {
+    fn push(&self, line: String) {
+        let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.len() == OUTPUT_LINES {
+            lines.pop_front();
         }
-        if tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-            .await
-            .is_ok()
-        {
-            return Ok(());
-        }
-        if start.elapsed() > STARTUP_TIMEOUT {
-            bail!("the dev server didn't start listening within {STARTUP_TIMEOUT:?}");
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        lines.push_back(line);
     }
+
+    fn text(&self) -> String {
+        let lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+}
+
+/// Copies a child server's output stream to ours, line by line, keeping the
+/// end of it in `tail`.
+fn tee(
+    stream: impl AsyncRead + Unpin + Send + 'static,
+    tail: OutputTail,
+    stderr: bool,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stream).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if stderr {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+            tail.push(line);
+        }
+    })
 }
 
 /// Rebuilds and restarts the child server as the app's files change.
@@ -274,10 +363,10 @@ impl Supervisor {
                     self.rebuild().await?;
                 }
                 status = server_exit(&mut self.server) => {
-                    self.server = None;
-                    let message = format!("the dev server exited ({status})");
-                    eprintln!("error: {message}; waiting for a change");
-                    self.state.send_replace(State::Failed(message));
+                    if let Some(mut server) = self.server.take() {
+                        let crash = server.crash(status, false).await;
+                        self.fail(crash.into());
+                    }
                 }
             }
         }
@@ -300,12 +389,12 @@ impl Supervisor {
             match outcome {
                 Some(Ok(exe)) => break exe,
                 Some(Err(e)) => {
-                    // Keep serving the last good server, if there is one.
-                    eprintln!("error: {e:#}; waiting for a change");
-                    self.state.send_replace(match &self.server {
-                        Some(server) => State::Ready(server.port),
-                        None => State::Failed(format!("{e:#}")),
-                    });
+                    // The overlay replaces the last good server, so open
+                    // tabs don't keep showing what the code no longer says.
+                    if let Some(old) = self.server.take() {
+                        old.stop().await;
+                    }
+                    self.fail(e);
                     return Ok(());
                 }
                 None => {
@@ -326,12 +415,19 @@ impl Supervisor {
                 let _ = self.reloads.send(());
                 println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
             }
-            Err(e) => {
-                eprintln!("error: {e:#}; waiting for a change");
-                self.state.send_replace(State::Failed(format!("{e:#}")));
-            }
+            Err(e) => self.fail(e),
         }
         Ok(())
+    }
+
+    /// Shows `error` in the overlay, and reloads open tabs so they show it,
+    /// until a change fixes it.
+    fn fail(&mut self, error: anyhow::Error) {
+        eprintln!("error: {error:#}; waiting for a change");
+        let overlay = Overlay::new(&error, &self.project.dir);
+        self.state.send_replace(State::Failed(Arc::new(overlay)));
+        // No open tabs is fine.
+        let _ = self.reloads.send(());
     }
 
     /// Waits until no change has arrived for [`DEBOUNCE`].
@@ -436,6 +532,7 @@ impl Proxy {
     /// Forwards a request to the child server, waiting for it while a
     /// rebuild is in progress.
     async fn forward(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+        let document = is_document_request(&req);
         let (parts, body) = req.into_parts();
         // Buffered, so that the request can be sent again to a new server.
         let body = match body.collect().await {
@@ -453,9 +550,7 @@ impl Proxy {
             let port = match state.wait_for(|s| *s != State::Building).await {
                 Ok(s) => match &*s {
                     State::Ready(port) => *port,
-                    State::Failed(message) => {
-                        return error_response(StatusCode::BAD_GATEWAY, message);
-                    }
+                    State::Failed(overlay) => return overlay_response(overlay, document),
                     State::Building => unreachable!("waited for a server"),
                 },
                 Err(_) => {
@@ -491,6 +586,39 @@ fn full_response(status: StatusCode, body: impl Into<Bytes>) -> Response<ProxyBo
         .boxed();
     let mut res = Response::new(body);
     *res.status_mut() = status;
+    res
+}
+
+/// Whether `req` is a browser loading a document (a navigation), rather
+/// than a script, an image or a `fetch`.
+fn is_document_request<B>(req: &Request<B>) -> bool {
+    let accepts_html = req
+        .headers()
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.contains("text/html"));
+    matches!(*req.method(), http::Method::GET | http::Method::HEAD) && accepts_html
+}
+
+/// The overlay: a document for a navigation, plain text for anything else.
+/// 500, as Next's dev server answers a page that fails to compile.
+fn overlay_response(overlay: &Overlay, document: bool) -> Response<ProxyBody> {
+    let (body, content_type) = if document {
+        (overlay.html(CLIENT_PATH), "text/html; charset=utf-8")
+    } else {
+        (overlay.text(), "text/plain; charset=utf-8")
+    };
+    let mut res = full_response(StatusCode::INTERNAL_SERVER_ERROR, body);
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(content_type),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     res
 }
 

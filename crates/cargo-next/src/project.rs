@@ -1,7 +1,7 @@
 //! The app crate `cargo next` runs in, its generated entry crates, and
 //! building them.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -9,6 +9,8 @@ use std::time::SystemTime;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
+
+use crate::overlay::{BuildFailure, Diagnostic};
 
 /// The app crate in the current folder.
 pub struct Project {
@@ -318,7 +320,7 @@ impl Project {
         let mut exe = None;
         let stdout = child.stdout.take().expect("stdout is piped");
         for line in BufReader::new(stdout).lines() {
-            read_build_message(&line?, &bin, &mut exe);
+            read_build_message(&line?, &bin, &mut exe, &mut Vec::new());
         }
         let status = child.wait()?;
         if !status.success() {
@@ -328,9 +330,13 @@ impl Project {
     }
 
     /// Starts building the entry crate in `dir` in the background, like
-    /// [`Project::build`], as a [`Build`] that can be cancelled.
+    /// [`Project::build`], as a [`Build`] that can be cancelled. A failed
+    /// build's error is a [`BuildFailure`].
     pub fn spawn_build(&self, entry: Entry, dir: &Path) -> Result<Build> {
         let mut cmd = tokio::process::Command::from(self.build_command(entry, dir));
+        // Captured as well as printed: a build script's errors reach only
+        // cargo's stderr.
+        cmd.stderr(Stdio::piped());
         // Its own process group, so cancelling stops cargo's rustc processes
         // too rather than leaving them writing to the target folder.
         #[cfg(unix)]
@@ -351,9 +357,18 @@ impl Project {
         if entry.release() {
             cmd.arg("--release");
         }
+        // JSON diagnostics, so a failed build's errors can be read; each
+        // carries its rendering, which `read_build_message` prints. Colours
+        // only when they reach a terminal.
+        let (format, color) = if std::io::stderr().is_terminal() {
+            ("json-diagnostic-rendered-ansi", "always")
+        } else {
+            ("json", "never")
+        };
         cmd.arg("--manifest-path")
             .arg(dir.join("Cargo.toml"))
-            .arg("--message-format=json-render-diagnostics")
+            .arg(format!("--message-format={format}"))
+            .arg(format!("--color={color}"))
             .arg("--target-dir")
             .arg(&self.target_dir)
             .current_dir(&self.dir)
@@ -371,18 +386,46 @@ pub struct Build {
 }
 
 impl Build {
-    /// Waits for the build and returns the server binary's path.
+    /// Waits for the build and returns the server binary's path, or a
+    /// [`BuildFailure`].
     pub async fn finish(&mut self) -> Result<PathBuf> {
         let mut exe = None;
-        if let Some(stdout) = self.child.stdout.take() {
-            let mut lines = tokio::io::BufReader::new(stdout).lines();
-            while let Some(line) = lines.next_line().await? {
-                read_build_message(&line, &self.bin, &mut exe);
+        let mut diagnostics = Vec::new();
+        let (stdout, stderr, bin) = (
+            self.child.stdout.take(),
+            self.child.stderr.take(),
+            &self.bin,
+        );
+        let stdout = async {
+            if let Some(stdout) = stdout {
+                let mut lines = tokio::io::BufReader::new(stdout).lines();
+                while let Some(line) = lines.next_line().await? {
+                    read_build_message(&line, bin, &mut exe, &mut diagnostics);
+                }
             }
-        }
+            anyhow::Ok(())
+        };
+        let stderr = async {
+            let mut captured = String::new();
+            if let Some(stderr) = stderr {
+                let mut lines = tokio::io::BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    eprintln!("{line}");
+                    captured.push_str(&line);
+                    captured.push('\n');
+                }
+            }
+            captured
+        };
+        let (stdout, stderr) = tokio::join!(stdout, stderr);
+        stdout?;
         let status = self.child.wait().await?;
         if !status.success() {
-            bail!("the build failed");
+            return Err(BuildFailure {
+                diagnostics,
+                stderr,
+            }
+            .into());
         }
         exe.ok_or_else(|| anyhow!("cargo built no `{}` binary", self.bin))
     }
@@ -418,9 +461,14 @@ impl Drop for Build {
     }
 }
 
-/// Handles one line of cargo's JSON output: prints compiler messages and
-/// records the server binary's path.
-fn read_build_message(line: &str, bin: &str, exe: &mut Option<PathBuf>) {
+/// Handles one line of cargo's JSON output: prints compiler messages, keeps
+/// the errors among them, and records the server binary's path.
+fn read_build_message(
+    line: &str,
+    bin: &str,
+    exe: &mut Option<PathBuf>,
+    errors: &mut Vec<Diagnostic>,
+) {
     let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else {
         return;
     };
@@ -429,6 +477,7 @@ fn read_build_message(line: &str, bin: &str, exe: &mut Option<PathBuf>) {
             if let Some(rendered) = msg["message"]["rendered"].as_str() {
                 eprint!("{rendered}");
             }
+            errors.extend(Diagnostic::from_compiler_message(&msg));
         }
         Some("compiler-artifact") if msg["target"]["name"] == bin => {
             *exe = msg["executable"].as_str().map(PathBuf::from);
