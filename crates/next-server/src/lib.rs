@@ -11,6 +11,7 @@
 mod body;
 mod capability;
 mod context;
+mod failure;
 mod manifest;
 mod public;
 mod responses;

@@ -4,6 +4,7 @@ mod build;
 mod dev;
 mod env;
 mod new;
+mod overlay;
 mod project;
 mod start;
 

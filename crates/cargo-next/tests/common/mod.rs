@@ -5,8 +5,9 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Generous, because the first run compiles hyper, tokio and the app.
@@ -17,6 +18,11 @@ pub fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .unwrap()
+}
+
+/// The folder of the workspace fixture app `name`, under `fixtures/`.
+pub fn fixture(name: &str) -> PathBuf {
+    repo_root().join("fixtures").join(name)
 }
 
 /// The target folder every CLI test builds into, so only the first run
@@ -79,10 +85,26 @@ pub fn get(port: u16, path: &str) -> (String, String) {
 
 /// [`get`] for a body that may not be text.
 pub fn get_bytes(port: u16, path: &str) -> (String, Vec<u8>) {
+    raw_get(port, path, "")
+}
+
+/// A raw HTTP/1.1 GET for a document, as a browser's navigation sends it
+/// (`Accept: text/html`). Returns the head and the body.
+pub fn get_document(port: u16, path: &str) -> (String, String) {
+    let (head, body) = raw_get(
+        port,
+        path,
+        "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n",
+    );
+    (head, String::from_utf8(body).expect("a UTF-8 body"))
+}
+
+/// A GET with `headers` (each line ending in CRLF) added to the request.
+fn raw_get(port: u16, path: &str, headers: &str) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
@@ -162,6 +184,74 @@ pub fn kill(pid: u32, signal: &str) {
         .status()
         .unwrap();
     assert!(status.success(), "kill -{signal} {pid} failed");
+}
+
+/// What `cargo next build` prints when it builds, and so what `start` prints
+/// when it has to build first.
+pub const BUILDING: &str = "Creating an optimized production build";
+
+/// A running `cargo next start`.
+pub struct Start {
+    child: Option<Child>,
+    stderr: Option<JoinHandle<String>>,
+    pub port: u16,
+}
+
+impl Start {
+    /// Runs `cargo next start` in `app` and waits until it serves.
+    pub fn run(app: &Path) -> Self {
+        let port = free_port();
+        let mut child = cargo_next(app, &["start", "--port", &port.to_string()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line.contains("Local:") {
+                    let _ = ready_tx.send(());
+                }
+            }
+        });
+        let mut start = Self {
+            child: Some(child),
+            stderr: Some(stderr),
+            port,
+        };
+        if ready_rx.recv_timeout(BUILD_TIMEOUT).is_err() {
+            let (status, stderr) = start.stop();
+            panic!("cargo next start never reported its URL ({status}):\n{stderr}");
+        }
+        start
+    }
+
+    /// Stops the server with SIGTERM, as a process manager would, and
+    /// returns its exit status and everything it wrote to stderr.
+    pub fn stop(&mut self) -> (ExitStatus, String) {
+        let mut child = self.child.take().expect("not stopped yet");
+        kill(child.id(), "TERM");
+        let status = child.wait().unwrap();
+        let stderr = self.stderr.take().unwrap().join().unwrap();
+        (status, stderr)
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// `cargo next dev` (or `start`) running in an app's folder. Dropping it
