@@ -1,0 +1,5 @@
+/target
+/.vercel
+.env*.local
+auth.hdr
+bypass-token
