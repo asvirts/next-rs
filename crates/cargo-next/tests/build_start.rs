@@ -6,8 +6,8 @@ mod common;
 use std::path::Path;
 
 use common::{
-    BUILDING, Start, add_public_files, assert_serves_public_files, cargo, cargo_next, get, new_app,
-    target_dir,
+    BUILDING, HyperOutputLock, Start, add_public_files, assert_serves_public_files, cargo,
+    cargo_next, get, new_app, target_dir,
 };
 
 /// Writes a test into `app` that saves the document `TestApp` renders for
@@ -31,6 +31,7 @@ fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     let app = new_app(tmp.path(), "shipit");
     add_public_files(&app);
     add_document_dump_test(&app);
+    let _hyper_output = HyperOutputLock::acquire();
 
     // `cargo next build` writes the server binary and `static/` to the
     // hyper output folder.

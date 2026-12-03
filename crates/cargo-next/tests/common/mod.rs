@@ -198,18 +198,78 @@ pub fn kill(pid: u32, signal: &str) {
 /// when it has to build first.
 pub const BUILDING: &str = "Creating an optimized production build";
 
+/// Holds the lock on the hyper output folder (`target/cli-tests/next/hyper`),
+/// which every app built or started by a test shares: `cargo next build`
+/// replaces it, and `cargo next start` runs the server in it. A test that
+/// builds or starts an app holds this for as long as it uses the folder, so
+/// tests running at the same time, in this binary or another, take turns.
+/// [`Start`] takes one itself; a test that also runs `cargo next build` takes
+/// one around both. Taking it again on a thread that holds it is free.
+pub struct HyperOutputLock {
+    /// Not `Send`: the count of holders is per thread.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+thread_local! {
+    /// The locked file and how many [`HyperOutputLock`]s hold it.
+    static HYPER_OUTPUT_LOCK: std::cell::RefCell<Option<(std::fs::File, usize)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl HyperOutputLock {
+    /// Waits for the lock.
+    pub fn acquire() -> Self {
+        HYPER_OUTPUT_LOCK.with_borrow_mut(|held| match held {
+            Some((_, holders)) => *holders += 1,
+            None => {
+                std::fs::create_dir_all(target_dir()).unwrap();
+                let file = std::fs::File::create(target_dir().join("next-hyper.lock")).unwrap();
+                file.lock().unwrap();
+                *held = Some((file, 1));
+            }
+        });
+        Self {
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for HyperOutputLock {
+    fn drop(&mut self) {
+        HYPER_OUTPUT_LOCK.with_borrow_mut(|held| {
+            if let Some((_, holders)) = held {
+                *holders -= 1;
+                if *holders == 0 {
+                    // Closing the file releases the lock.
+                    *held = None;
+                }
+            }
+        });
+    }
+}
+
 /// A running `cargo next start`.
 pub struct Start {
     child: Option<Child>,
     stderr: Option<JoinHandle<String>>,
     pub port: u16,
+    /// Every line the server prints to stdout, as it prints it.
+    pub stdout: mpsc::Receiver<String>,
+    _lock: HyperOutputLock,
 }
 
 impl Start {
     /// Runs `cargo next start` in `app` and waits until it serves.
     pub fn run(app: &Path) -> Self {
+        Self::run_with_env(app, &[])
+    }
+
+    /// [`Start::run`] with the extra environment variables `env`.
+    pub fn run_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
+        let lock = HyperOutputLock::acquire();
         let port = free_port();
         let mut child = cargo_next(app, &["start", "--port", &port.to_string()])
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -221,12 +281,13 @@ impl Start {
             let _ = stderr.read_to_string(&mut text);
             text
         });
-        let (ready_tx, ready_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if line.contains("Local:") {
-                    let _ = ready_tx.send(());
+                println!("start: {line}");
+                if tx.send(line).is_err() {
+                    break;
                 }
             }
         });
@@ -234,12 +295,29 @@ impl Start {
             child: Some(child),
             stderr: Some(stderr),
             port,
+            stdout: rx,
+            _lock: lock,
         };
-        if ready_rx.recv_timeout(BUILD_TIMEOUT).is_err() {
+        if start.try_wait_for_line(|l| l.contains("Local:")).is_none() {
             let (status, stderr) = start.stop();
             panic!("cargo next start never reported its URL ({status}):\n{stderr}");
         }
         start
+    }
+
+    /// Waits for a stdout line that matches, skipping the ones before it.
+    pub fn wait_for_line(&self, matches: impl Fn(&str) -> bool) -> String {
+        self.try_wait_for_line(matches)
+            .expect("cargo next start stopped printing")
+    }
+
+    fn try_wait_for_line(&self, matches: impl Fn(&str) -> bool) -> Option<String> {
+        loop {
+            let line = self.stdout.recv_timeout(BUILD_TIMEOUT).ok()?;
+            if matches(&line) {
+                return Some(line);
+            }
+        }
     }
 
     /// Stops the server with SIGTERM, as a process manager would, and
@@ -262,8 +340,8 @@ impl Drop for Start {
     }
 }
 
-/// `cargo next dev` (or `start`) running in an app's folder. Dropping it
-/// stops it the way Ctrl-C does.
+/// `cargo next dev` running in an app's folder. Dropping it stops it the way
+/// Ctrl-C does.
 pub struct Dev {
     child: Child,
     pub port: u16,
@@ -274,14 +352,13 @@ pub struct Dev {
 impl Dev {
     /// Starts `cargo next dev` in `app` and waits until it serves.
     pub fn start(app: &Path) -> Self {
-        Self::serve(app, "dev", &[])
+        Self::start_with_env(app, &[])
     }
 
-    /// Starts `cargo next <command>` (`dev` or `start`) in `app`, with the
-    /// extra environment variables `env`, and waits until it serves.
-    pub fn serve(app: &Path, command: &str, env: &[(&str, &str)]) -> Self {
+    /// [`Dev::start`] with the extra environment variables `env`.
+    pub fn start_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
         let port = free_port();
-        let mut child = cargo_next(app, &[command, "--port", &port.to_string()])
+        let mut child = cargo_next(app, &["dev", "--port", &port.to_string()])
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .spawn()

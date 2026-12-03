@@ -7,7 +7,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Dev, EVENTS_PATH, EventStream, get, new_app};
+use common::{Dev, EVENTS_PATH, EventStream, Start, get, new_app};
 
 /// A home page that prints `GREETING` and `REAL_VAR`.
 fn write_env_page(app: &Path) {
@@ -73,7 +73,7 @@ fn dev_loads_development_env_files_and_restarts_without_a_build_when_one_changes
             ".env.test",
         ],
     );
-    let dev = Dev::serve(&app, "dev", &[("REAL_VAR", "real")]);
+    let dev = Dev::start_with_env(&app, &[("REAL_VAR", "real")]);
 
     let (head, body) = get(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -127,7 +127,7 @@ fn start_loads_production_env_files_and_a_real_variable_wins() {
             ".env.test",
         ],
     );
-    let server = Dev::serve(&app, "start", &[("REAL_VAR", "real")]);
+    let server = Start::run_with_env(&app, &[("REAL_VAR", "real")]);
 
     let (head, body) = get(server.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
