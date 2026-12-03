@@ -85,10 +85,26 @@ pub fn get(port: u16, path: &str) -> (String, String) {
 
 /// [`get`] for a body that may not be text.
 pub fn get_bytes(port: u16, path: &str) -> (String, Vec<u8>) {
+    raw_get(port, path, "")
+}
+
+/// A raw HTTP/1.1 GET for a document, as a browser's navigation sends it
+/// (`Accept: text/html`). Returns the head and the body.
+pub fn get_document(port: u16, path: &str) -> (String, String) {
+    let (head, body) = raw_get(
+        port,
+        path,
+        "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n",
+    );
+    (head, String::from_utf8(body).expect("a UTF-8 body"))
+}
+
+/// A GET with `headers` (each line ending in CRLF) added to the request.
+fn raw_get(port: u16, path: &str, headers: &str) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
