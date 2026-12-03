@@ -4,7 +4,7 @@
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{AnyView, Html, View as _};
 
-use crate::{App, Body, Files, Mode, failure, public, responses};
+use crate::{App, Body, Files, Mode, NotFound, failure, public, responses};
 
 /// The script `cargo next dev` serves, which reloads the page when the app is
 /// rebuilt. Only documents from the dev entry load it.
@@ -79,13 +79,20 @@ fn render(page: Page, mode: Mode) -> Response<Body> {
     let mut out = Html::new();
     out.raw("<!DOCTYPE html>");
     (page.render)().render(&mut out);
-    // A page, layout or component that returned `Err` failed the whole page.
+    // A page, layout or component that returned `Err` decides the whole
+    // response: NotFound is the built-in 404, and any other error a failure.
     let status = match out.take_failure() {
         None => StatusCode::OK,
-        Some(error) => {
-            out = failure::server_error(&error, mode);
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        Some(error) => match error.downcast::<NotFound>() {
+            Ok(NotFound) => {
+                out = responses::not_found_document();
+                StatusCode::NOT_FOUND
+            }
+            Err(error) => {
+                out = failure::server_error(&error, mode);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        },
     };
     // The dev script reloads an error page too, once the fix is built.
     if mode == Mode::Development {

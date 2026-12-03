@@ -18,15 +18,21 @@ pub(crate) fn document(status: StatusCode, html: String) -> Response<Body> {
         .expect("static response parts are valid")
 }
 
-/// The built-in 404 document. It's standalone rather than wrapped in the app's
-/// layouts, so it works even when a layout is what's broken.
+/// The built-in 404, which an unmatched URL gets.
 pub(crate) fn not_found() -> Response<Body> {
-    document(
-        StatusCode::NOT_FOUND,
+    document(StatusCode::NOT_FOUND, not_found_document().into_string())
+}
+
+/// The built-in 404 document, which an unmatched URL and a page that returned
+/// NotFound both get. It's standalone rather than wrapped in the app's
+/// layouts, so it works even when a layout is what's broken.
+pub(crate) fn not_found_document() -> Html {
+    let mut out = Html::new();
+    out.raw(
         "<!DOCTYPE html><html><head><title>404: This page could not be found</title></head>\
-         <body><h1>404</h1><p>This page could not be found.</p></body></html>"
-            .to_owned(),
-    )
+         <body><h1>404</h1><p>This page could not be found.</p></body></html>",
+    );
+    out
 }
 
 /// The start of the built-in 500 document, up to its message.
