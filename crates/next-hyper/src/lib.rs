@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
+use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use next_server::{App, AppService, BoxFuture, Clock, Env, Files, Platform, file_in_folder};
 use tokio::net::TcpListener;
@@ -122,9 +123,14 @@ fn parse_args() -> Result<Options, String> {
     Ok(Options { addr, watch_stdin })
 }
 
+/// How long a stopping server waits for the requests it's answering to
+/// finish before it exits anyway.
+pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Serves `app` in `mode` on the address given on the command line
 /// (`--host`, default 127.0.0.1, and `--port`, default 3000), until SIGTERM
-/// or Ctrl-C. Never returns.
+/// or Ctrl-C, then finishes the requests in flight (for up to
+/// [`DRAIN_TIMEOUT`]) and exits 0. Never returns.
 pub fn run(app: App, mode: Mode) -> ! {
     run_with_manifest(app, mode, Manifest::new())
 }
@@ -174,10 +180,7 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
                 opts.addr.port()
             );
         }
-        tokio::select! {
-            () = serve(listener, app.service(platform(mode), mode)) => {}
-            () = shutdown => {}
-        }
+        serve(listener, app.service(platform(mode), mode), shutdown).await;
         Ok::<_, String>(())
     });
     if let Err(e) = result {
@@ -187,24 +190,45 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
     std::process::exit(0)
 }
 
-/// Serves `service` on `listener` until the process ends.
-pub async fn serve(listener: TcpListener, service: AppService) {
+/// Serves `service` on `listener` until `shutdown` resolves. Then it stops
+/// accepting connections, lets the requests in flight finish, closing each
+/// connection after its response, and returns once they have, or after
+/// [`DRAIN_TIMEOUT`].
+pub async fn serve(listener: TcpListener, service: AppService, shutdown: impl Future<Output = ()>) {
+    let connections = GracefulShutdown::new();
+    let mut shutdown = std::pin::pin!(shutdown);
     loop {
-        let (stream, _) = match listener.accept().await {
-            Ok(conn) => conn,
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = &mut shutdown => break,
+        };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
             Err(e) => {
                 eprintln!("warning: accept failed: {e}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
-        let service = TowerToHyperService::new(service.clone());
+        let connection = http1::Builder::new().serve_connection(
+            TokioIo::new(stream),
+            TowerToHyperService::new(service.clone()),
+        );
+        let connection = connections.watch(connection);
         tokio::spawn(async move {
             // A client hanging up mid-response isn't the server's error.
-            let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+            let _ = connection.await;
         });
+    }
+    drop(listener);
+    if tokio::time::timeout(DRAIN_TIMEOUT, connections.shutdown())
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "warning: requests were still open {}s after the server was asked to stop",
+            DRAIN_TIMEOUT.as_secs()
+        );
     }
 }
 

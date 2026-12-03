@@ -7,7 +7,7 @@ use std::path::Path;
 
 use common::{
     BUILDING, HyperOutputLock, Start, add_public_files, assert_serves_public_files, cargo,
-    cargo_next, get, new_app, target_dir,
+    cargo_next, fixture, get, new_app, target_dir,
 };
 
 /// Writes a test into `app` that saves the document `TestApp` renders for
@@ -88,4 +88,18 @@ fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     let (status, stderr) = server.stop();
     assert!(status.success(), "start exited with {status}:\n{stderr}");
     assert!(stderr.contains(BUILDING), "start didn't rebuild:\n{stderr}");
+}
+
+#[test]
+fn start_finishes_a_request_in_flight_when_stopped_then_exits_cleanly() {
+    let mut server = Start::run(&fixture("clock"));
+    let port = server.port;
+    let request = std::thread::spawn(move || get(port, "/slow"));
+    server.wait_for_line(|line| line.contains("slow page: started"));
+
+    let (status, stderr) = server.stop();
+    assert!(status.success(), "start exited with {status}:\n{stderr}");
+    let (head, body) = request.join().expect("the slow request got an answer");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.contains("<h1>Finished</h1>"), "{body}");
 }

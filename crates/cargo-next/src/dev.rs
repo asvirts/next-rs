@@ -56,8 +56,9 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// How long a stopped child server has to finish its open requests and exit
-/// before it is killed.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// before it is killed: a little longer than next-hyper's `DRAIN_TIMEOUT`,
+/// after which the server exits by itself.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(11);
 
 /// How many of a child server's last output lines the overlay shows when it
 /// crashes.
