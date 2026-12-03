@@ -28,6 +28,14 @@ _Avoid_: State hook, atom, observable
 An island's handle on a server action: it carries the call's pending state and its latest result.
 _Avoid_: Mutation, async hook
 
+**List row**:
+The markup a `for` loop renders for one item of a list. It follows its item, updates in place when the item changes, and keeps its DOM and local state until the item leaves the list.
+_Avoid_: Item view, child, cell
+
+**Key**:
+The value that ties a List row to its item, so the row follows the item when the list is reordered. Without a key, rows belong to positions instead.
+_Avoid_: ID, index
+
 ### Hosting
 
 **Adapter**:
