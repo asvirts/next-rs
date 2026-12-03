@@ -77,3 +77,65 @@ where
         AnyView::new(self(params, children))
     }
 }
+
+/// Declares the module `$name` with a `call` fn that calls a page, which
+/// takes the `Params` type `$params`, through [`PageFn`], under a trait whose
+/// `on_unimplemented` message is `$message`. The generated code declares one
+/// beside each page.rs, with a message that names the file, so a wrong
+/// signature is reported against the Route file rather than only against
+/// generated code. A diagnostic message must be a literal, which is why the
+/// trait is declared once per file.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __page_fn {
+    ($name:ident, $params:ty, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            #[diagnostic::on_unimplemented(
+                message = $message,
+                label = "this `page` fn has the wrong signature",
+                note = "a page.rs exports `pub fn page() -> impl View` or `pub fn page(params: Params) -> impl View`",
+                note = "`Params` is the one in the page's folder module: `use super::Params;`"
+            )]
+            pub trait Page<A>: $crate::__private::PageFn<$params, A> {}
+
+            impl<F: $crate::__private::PageFn<$params, A>, A> Page<A> for F {}
+
+            /// Calls `page` with its params.
+            pub fn call<F: Page<A>, A>(page: F, params: $params) -> $crate::__private::AnyView {
+                $crate::__private::PageFn::call(page, params)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for a layout: declares the module `$name` with a `call` fn
+/// that calls a layout, which takes the `Params` type `$params`, through
+/// [`LayoutFn`], under a trait whose `on_unimplemented` message is `$message`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __layout_fn {
+    ($name:ident, $params:ty, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            #[diagnostic::on_unimplemented(
+                message = $message,
+                label = "this `layout` fn has the wrong signature",
+                note = "a layout.rs exports `pub fn layout(children: Children) -> impl View` or `pub fn layout(params: Params, children: Children) -> impl View`",
+                note = "`Params` is the one in the layout's folder module: `use super::Params;`"
+            )]
+            pub trait Layout<A>: $crate::__private::LayoutFn<$params, A> {}
+
+            impl<F: $crate::__private::LayoutFn<$params, A>, A> Layout<A> for F {}
+
+            /// Calls `layout` with its params and the view it wraps.
+            pub fn call<F: Layout<A>, A>(
+                layout: F,
+                params: $params,
+                children: $crate::__private::Children,
+            ) -> $crate::__private::AnyView {
+                $crate::__private::LayoutFn::call(layout, params, children)
+            }
+        }
+    };
+}
