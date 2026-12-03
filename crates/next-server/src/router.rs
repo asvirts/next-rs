@@ -4,6 +4,7 @@
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{Children, Html, Render, View as _, ViewFn};
 
+use crate::outcome::{self, Outcome};
 use crate::{App, Body, Files, Mode, failure, public, responses};
 
 /// The script `cargo next dev` serves, which reloads the page when the app is
@@ -92,10 +93,18 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
     // A page, layout or component that returned `Err` failed the whole page.
     let status = match out.take_failure() {
         None => StatusCode::OK,
-        Some(error) => {
-            out = failure::server_error(&error, mode);
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        // Unless it returned NotFound or a Redirect (ADR-0006).
+        Some(error) => match outcome::of(error) {
+            Outcome::Redirect(target) => return responses::redirect_to(&target),
+            Outcome::NotFound => {
+                out = responses::not_found_document();
+                StatusCode::NOT_FOUND
+            }
+            Outcome::Failure(error) => {
+                out = failure::server_error(&error, mode);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        },
     };
     // The dev script reloads an error page too, once the fix is built.
     if mode == Mode::Development {

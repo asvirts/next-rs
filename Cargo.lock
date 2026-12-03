@@ -332,6 +332,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-outcomes"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-public"
 version = "0.0.0"
 dependencies = [
