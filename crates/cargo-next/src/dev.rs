@@ -157,7 +157,11 @@ fn watch_sources(
     let public = dir.join("public");
     let source_dirs = [dir.join("src"), dir.join("app")];
     let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
-    let env_files = Mode::Development.files().map(|name| dir.join(name));
+    let env_files: Vec<PathBuf> = Mode::Development
+        .env_files()
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
     let watched = (source_dirs.clone(), files, env_files, public.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let Ok(event) = event else { return };

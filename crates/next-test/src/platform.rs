@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use next_server::{BoxFuture, Clock, Env, Files, Platform, PlatformBuilder};
+use next_server::{BoxFuture, Clock, Env, Files, Mode, Platform, PlatformBuilder, env_files};
 
 /// The instant a [`TestClock`] starts at: 2026-01-01T00:00:00Z.
 const START: Duration = Duration::from_secs(1_767_225_600);
@@ -142,13 +142,10 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The `.env` files tests read, highest precedence first. Tests never read
-/// `.env.local` or `.env.test.local`, so they don't depend on the machine
-/// they run on.
-const ENV_FILES: [&str; 2] = [".env.test", ".env"];
-
 /// The test environment's variables: per-test overrides, then the process
-/// environment, then the app's `.env.test`, then its `.env`.
+/// environment, then the app's `.env.test.local`, `.env.test` and `.env`, as
+/// Next's test mode reads them. Tests never read `.env.local`, so they don't
+/// depend on the machine they run on.
 ///
 /// The files are read from the app's folder (Cargo's `CARGO_MANIFEST_DIR`,
 /// or the current folder) when the `TestEnv` is made. Set a variable for one
@@ -167,7 +164,7 @@ impl TestEnv {
     /// The test environment of the app in Cargo's `CARGO_MANIFEST_DIR`, or
     /// in the current folder.
     ///
-    /// Panics if one of its `.env` files can't be read or parsed.
+    /// Panics if one of its `.env` files can't be read.
     pub fn new() -> Self {
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")
             .map(PathBuf::from)
@@ -177,23 +174,13 @@ impl TestEnv {
 
     /// The test environment of the app in `dir`.
     ///
-    /// Panics if one of its `.env` files can't be read or parsed.
+    /// Panics if one of its `.env` files can't be read.
     pub fn in_dir(dir: &Path) -> Self {
-        let mut files = HashMap::new();
-        for name in ENV_FILES {
-            let path = dir.join(name);
-            let vars = match dotenvy::from_path_iter(&path) {
-                Ok(vars) => vars,
-                Err(e) if e.not_found() => continue,
-                Err(e) => panic!("couldn't read {}: {e}", path.display()),
-            };
-            for var in vars {
-                let (key, value) =
-                    var.unwrap_or_else(|e| panic!("couldn't parse {}: {e}", path.display()));
-                // A file earlier in ENV_FILES wins.
-                files.entry(key).or_insert(value);
-            }
-        }
+        let files = env_files::load(dir, Mode::Test)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .vars
+            .into_iter()
+            .collect();
         Self {
             overrides: HashMap::new(),
             files,
