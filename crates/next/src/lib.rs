@@ -1,0 +1,44 @@
+//! next.rs: a Next.js-style full-stack web framework for apps written
+//! entirely in Rust.
+//!
+//! An app is one library crate. Its pages and layouts live in `app/`, its
+//! build.rs calls `next_build::routes()`, and its lib.rs calls
+//! [`app!`](crate::app!):
+//!
+//! ```ignore
+//! // app/page.rs
+//! use next::{rsx, View};
+//!
+//! pub fn page() -> impl View {
+//!     rsx! { h1 { "Hello from next.rs" } }
+//! }
+//! ```
+
+#![warn(missing_docs)]
+
+pub use next_macros::rsx;
+pub use next_server::{App, AppService, Mode, NoRequestContext, Platform, platform};
+pub use next_view::{Children, View};
+
+/// The HTML writer and view types that `rsx!` expands to.
+pub mod view {
+    pub use next_view::*;
+}
+
+/// The server core: the Service, the Platform and its Capabilities. Adapters
+/// and `next-test` use these; app code rarely needs them.
+pub mod server {
+    pub use next_server::*;
+}
+
+/// Includes the routes `next_build::routes()` generated from `app/`. Call it
+/// once, in the app's lib.rs.
+///
+/// It declares a module for each route file and the app's entry point, which
+/// the Adapters' generated entry crates and `next_test::app!()` call.
+#[macro_export]
+macro_rules! app {
+    () => {
+        ::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/next_routes.rs"));
+    };
+}

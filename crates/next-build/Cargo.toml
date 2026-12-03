@@ -1,0 +1,11 @@
+[package]
+name = "next-build"
+description = "Build-time code generation for next.rs apps: call next_build::routes() from build.rs."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

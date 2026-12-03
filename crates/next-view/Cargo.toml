@@ -1,0 +1,8 @@
+[package]
+name = "next-view"
+description = "The View trait and the server-side HTML writer for next.rs."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]

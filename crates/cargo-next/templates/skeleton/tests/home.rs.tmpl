@@ -1,0 +1,7 @@
+#[next_test::test]
+async fn home_page_renders() {
+    let app = next_test::app!();
+    let res = app.get("/").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.html().select("h1").text(), "Hello from next.rs");
+}

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "fixtures/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+repository = "https://github.com/asvirts/next-rs"
+
+[workspace.dependencies]
+# next.rs crates
+next = { path = "crates/next", version = "=0.0.1" }
+next-build = { path = "crates/next-build", version = "=0.0.1" }
+next-macros = { path = "crates/next-macros", version = "=0.0.1" }
+next-server = { path = "crates/next-server", version = "=0.0.1" }
+next-test = { path = "crates/next-test", version = "=0.0.1" }
+next-view = { path = "crates/next-view", version = "=0.0.1" }
+
+# plumbing
+anyhow = "1"
+bytes = "1"
+clap = { version = "4.6", features = ["derive"] }
+http = "1.4"
+http-body = "1.1"
+http-body-util = "0.1.3"
+hyper = "1.8"
+hyper-util = "0.1.19"
+proc-macro2 = "1"
+quote = "1"
+scraper = "0.24"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = { version = "2", features = ["full"] }
+tempfile = "3"
+tokio = "1.48"
+toml = "0.8"
+tower-service = "0.3"

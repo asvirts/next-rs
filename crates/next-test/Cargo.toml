@@ -1,0 +1,16 @@
+[package]
+name = "next-test"
+description = "Test utilities for next.rs apps: drive the whole app through its Service on a Test Platform."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+next-macros.workspace = true
+next-server.workspace = true
+scraper.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tower-service.workspace = true

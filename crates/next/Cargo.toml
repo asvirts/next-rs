@@ -1,0 +1,11 @@
+[package]
+name = "next"
+description = "next.rs: a Next.js-style full-stack web framework for apps written entirely in Rust."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+next-macros.workspace = true
+next-server.workspace = true
+next-view.workspace = true
