@@ -1,0 +1,228 @@
+//! `rsx!`: parsing into one lowered tree, then code generation from it.
+//!
+//! The tree in this module is the macro's one lowered representation. It is
+//! validated while it's parsed, records which parts are static markup and
+//! which are expressions to wrap in closures (ADR-0002), and keeps the element
+//! structure. The SSR writer in [`ssr`] is generated from it; the hydrate
+//! walker for islands will be generated from the same tree, which is how the
+//! two stay byte-exact.
+
+use proc_macro2::{Span, TokenStream};
+use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
+use syn::{Expr, Ident, Lit, LitStr, Token, braced};
+
+mod ssr;
+
+/// Elements that never have children or a closing tag.
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+/// The parsed and validated body of one `rsx!` call.
+pub struct Nodes(Vec<Node>);
+
+/// One node of the lowered tree.
+enum Node {
+    Element(Element),
+    /// A literal text node, unescaped. Static markup.
+    Text(String),
+    /// A format-string text node. Dynamic: wrapped in a closure.
+    Format(LitStr),
+    /// `{expr}`: any `View`. Dynamic: wrapped in a closure.
+    Expr(Expr),
+}
+
+struct Element {
+    /// The tag as written in HTML (`r#type` is already `type`).
+    tag: String,
+    attrs: Vec<Attr>,
+    /// `dangerous_inner_html:`, which replaces the children.
+    inner_html: Option<Value>,
+    children: Vec<Node>,
+}
+
+struct Attr {
+    /// The attribute as written in HTML (`aria_label` is already `aria-label`).
+    name: String,
+    span: Span,
+    value: Value,
+}
+
+/// An attribute or prop value.
+enum Value {
+    /// A string literal without `{}`: static markup.
+    Str(String),
+    /// `true` or `false`: static markup.
+    Bool(bool),
+    /// A string literal with `{}`: a format string. Dynamic.
+    Format(LitStr),
+    /// Any other expression. Dynamic.
+    Expr(Expr),
+}
+
+impl Parse for Nodes {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut nodes = Vec::new();
+        while !input.is_empty() {
+            nodes.push(input.parse()?);
+            let _ = input.parse::<Option<Token![,]>>()?;
+        }
+        Ok(Nodes(nodes))
+    }
+}
+
+impl Parse for Node {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(LitStr) {
+            let lit: LitStr = input.parse()?;
+            return Ok(if is_format(&lit) {
+                Node::Format(lit)
+            } else {
+                Node::Text(lit.value())
+            });
+        }
+        if input.peek(syn::token::Brace) {
+            let content;
+            braced!(content in input);
+            let expr: Expr = content.parse()?;
+            if !content.is_empty() {
+                return Err(content.error("expected one expression inside `{ }`"));
+            }
+            return Ok(Node::Expr(expr));
+        }
+        if input.peek(Ident::peek_any) {
+            let name = Ident::parse_any(input)?;
+            let unraw = name.unraw().to_string();
+            if unraw.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!(
+                        "`{unraw}` looks like a component; components (`#[component]`) are not supported yet"
+                    ),
+                ));
+            }
+            if !input.peek(syn::token::Brace) {
+                return Err(input.error(format!("expected `{{` after element `{unraw}`")));
+            }
+            let content;
+            braced!(content in input);
+            return Ok(Node::Element(parse_element_body(&name, &content)?));
+        }
+        Err(input.error("expected an element, a string literal or a `{expression}`"))
+    }
+}
+
+fn is_attr_start(input: ParseStream) -> bool {
+    (input.peek(Ident::peek_any) || input.peek(LitStr))
+        && input.peek2(Token![:])
+        && !input.peek2(Token![::])
+}
+
+fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> {
+    let tag = name.unraw().to_string();
+    let mut attrs = Vec::new();
+    let mut inner_html = None;
+    let mut children = Vec::new();
+    while !input.is_empty() {
+        if is_attr_start(input) {
+            if !children.is_empty() {
+                return Err(input.error("attributes must come before an element's children"));
+            }
+            let (ident, attr_name, span) = if input.peek(LitStr) {
+                let lit: LitStr = input.parse()?;
+                (None, lit.value(), lit.span())
+            } else {
+                let ident = Ident::parse_any(input)?;
+                let raw = ident.unraw().to_string();
+                (Some(raw.clone()), raw.replace('_', "-"), ident.span())
+            };
+            input.parse::<Token![:]>()?;
+            check_islands_only(&attr_name, ident.as_deref(), span)?;
+            let value = parse_value(input)?;
+            if ident.as_deref() == Some("dangerous_inner_html") {
+                inner_html = Some(value);
+            } else {
+                attrs.push(Attr {
+                    name: attr_name,
+                    span,
+                    value,
+                });
+            }
+        } else {
+            children.push(input.parse()?);
+        }
+        let _ = input.parse::<Option<Token![,]>>()?;
+    }
+    let is_void = VOID_ELEMENTS.contains(&tag.as_str());
+    if is_void && (!children.is_empty() || inner_html.is_some()) {
+        return Err(syn::Error::new(
+            name.span(),
+            format!("`{tag}` is a void element and can't have children"),
+        ));
+    }
+    if inner_html.is_some() && !children.is_empty() {
+        return Err(syn::Error::new(
+            name.span(),
+            "`dangerous_inner_html` replaces an element's children, so it can't have any",
+        ));
+    }
+    Ok(Element {
+        tag,
+        attrs,
+        inner_html,
+        children,
+    })
+}
+
+/// Rejects event handlers and `bind_*`, which belong to islands.
+fn check_islands_only(name: &str, ident: Option<&str>, span: Span) -> syn::Result<()> {
+    if name.starts_with("on") && name.len() > 2 {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "event handlers (`{name}`) belong to islands (`#[client]`), which are not supported yet"
+            ),
+        ));
+    }
+    if let Some(bind) = ident.filter(|i| i.starts_with("bind_")) {
+        return Err(syn::Error::new(
+            span,
+            format!("`{bind}` belongs to islands (`#[client]`), which are not supported yet"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_value(input: ParseStream) -> syn::Result<Value> {
+    let expr: Expr = input.parse()?;
+    Ok(match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Str(lit),
+            ref attrs,
+        }) if attrs.is_empty() => {
+            if is_format(&lit) {
+                Value::Format(lit)
+            } else {
+                Value::Str(lit.value())
+            }
+        }
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Bool(b),
+            ref attrs,
+        }) if attrs.is_empty() => Value::Bool(b.value),
+        expr => Value::Expr(expr),
+    })
+}
+
+/// A string literal with `{` or `}` is a format string.
+fn is_format(lit: &LitStr) -> bool {
+    let value = lit.value();
+    value.contains('{') || value.contains('}')
+}
+
+/// Expands a parsed `rsx!` body into a `View`.
+pub fn expand(nodes: Nodes) -> TokenStream {
+    ssr::expand(&nodes)
+}

@@ -225,6 +225,38 @@ impl<T: AttrValue> AttrValue for Option<T> {
     }
 }
 
+/// What `rsx!` expands to. Not for app code.
+///
+/// Every dynamic part of `rsx!` arrives here as an `FnOnce` closure, as
+/// ADR-0002 requires: the native build renders once, so each closure runs
+/// once, in document order, and may move the values it uses.
+#[doc(hidden)]
+pub mod __rsx {
+    use std::fmt::{Display, Write as _};
+
+    use super::{AttrValue, Html, View};
+
+    /// Writes `{expr}`.
+    pub fn view<V: View>(out: &mut Html, f: impl FnOnce() -> V) {
+        f().render(out);
+    }
+
+    /// Writes a format-string text node, escaped.
+    pub fn text(out: &mut Html, f: impl FnOnce() -> String) {
+        out.text(&f());
+    }
+
+    /// Writes `name: value`.
+    pub fn attr<A: AttrValue>(out: &mut Html, name: &str, f: impl FnOnce() -> A) {
+        f().write_attr(name, out);
+    }
+
+    /// Writes `dangerous_inner_html: value` as is.
+    pub fn inner_html<H: Display>(out: &mut Html, f: impl FnOnce() -> H) {
+        let _ = write!(out.buf, "{}", f());
+    }
+}
+
 /// Renders a view to a string.
 pub fn render_to_string(view: impl View) -> String {
     let mut out = Html::new();
