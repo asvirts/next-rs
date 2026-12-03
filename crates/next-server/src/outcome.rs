@@ -6,7 +6,7 @@ use std::fmt;
 
 use next_view::Error;
 
-use crate::Href;
+use crate::{Href, IntoHref};
 
 /// The page doesn't exist: the framework answers with its built-in 404, the
 /// same document an unmatched URL gets.
@@ -57,18 +57,18 @@ pub struct Redirect {
 impl Redirect {
     /// A temporary redirect (307) to `target`: a `Route`, or an [`Href`]
     /// from a Route's `.query(..)` or `.hash(..)`.
-    pub fn to(target: impl Into<Href>) -> Self {
+    pub fn to(target: impl IntoHref) -> Self {
         Self {
-            location: target.into(),
+            location: target.into_href(),
             permanent: false,
         }
     }
 
     /// A permanent redirect (308) to `target`, which browsers and search
     /// engines remember.
-    pub fn permanent(target: impl Into<Href>) -> Self {
+    pub fn permanent(target: impl IntoHref) -> Self {
         Self {
-            location: target.into(),
+            location: target.into_href(),
             permanent: true,
         }
     }

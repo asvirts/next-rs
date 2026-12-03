@@ -87,6 +87,35 @@ impl Display for Href {
     }
 }
 
+/// What a link or a redirect can point at: a `Route`, or an [`Href`] from a
+/// Route's `.query(..)` or `.hash(..)`. Never a raw path, so a link to a page
+/// that doesn't exist is a compile error. The generated `Route` implements
+/// it.
+#[diagnostic::on_unimplemented(
+    message = "expected a `Route` or an `Href`, not `{Self}`",
+    label = "not a `Route`",
+    note = "point at a page with its `Route` variant, such as `href: Route::About`, so a link \
+            or redirect can't target a page that doesn't exist",
+    note = "add a query or fragment with `Route::Search.query(..)` or `.hash(..)`; for an \
+            external link, write `a {{ href: .. }}`"
+)]
+pub trait IntoHref {
+    /// The `Href` to point at.
+    fn into_href(self) -> Href;
+}
+
+impl IntoHref for Href {
+    fn into_href(self) -> Href {
+        self
+    }
+}
+
+impl IntoHref for &Href {
+    fn into_href(self) -> Href {
+        self.clone()
+    }
+}
+
 impl IntoPath for Href {
     fn into_path(self) -> String {
         self.to_string()

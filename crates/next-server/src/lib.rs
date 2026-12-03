@@ -29,7 +29,7 @@ pub use context::{NoRequestContext, env, platform, with_platform};
 pub use manifest::Manifest;
 pub use outcome::{NotFound, Redirect};
 pub use public::file_in_folder;
-pub use route::{Href, IntoPath};
+pub use route::{Href, IntoHref, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};
 

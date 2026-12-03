@@ -1,6 +1,6 @@
 //! [`Link`]: a typed anchor to one of the app's pages.
 
-use next_server::Href;
+use next_server::{Href, IntoHref};
 use next_view::__rsx::{Missing, Props, Required, Set};
 use next_view::{AttrValue, Children, Html, View, ViewFn};
 
@@ -83,9 +83,9 @@ impl Props for LinkProps {
 impl<H> LinkPropsBuilder<H> {
     /// The page to link to: a `Route`, or an [`Href`] from a Route's
     /// `.query(..)` or `.hash(..)`.
-    pub fn href<T: Into<Href>>(self, value: impl FnOnce() -> T) -> LinkPropsBuilder<Set<Href>> {
+    pub fn href<T: IntoHref>(self, value: impl FnOnce() -> T) -> LinkPropsBuilder<Set<Href>> {
         LinkPropsBuilder {
-            href: Set(value().into()),
+            href: Set(value().into_href()),
             attrs: self.attrs,
             children: self.children,
         }

@@ -32,7 +32,8 @@ mod link;
 pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{
-    App, AppService, Href, Mode, NoRequestContext, NotFound, Platform, Redirect, env, platform,
+    App, AppService, Href, IntoHref, Mode, NoRequestContext, NotFound, Platform, Redirect, env,
+    platform,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 
