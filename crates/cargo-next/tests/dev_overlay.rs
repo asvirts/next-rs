@@ -7,21 +7,9 @@
 
 mod common;
 
-use std::path::Path;
-
-use common::{Dev, EVENTS_PATH, EventStream, dev_script, get, get_document, new_app};
-
-/// The page `cargo next new` generates, with `text` in its heading.
-fn write_home_page(app: &Path, text: &str) {
-    std::fs::write(
-        app.join("app/page.rs"),
-        format!(
-            "use next::{{View, rsx}};\n\n\
-             pub fn page() -> impl View {{\n    rsx! {{ main {{ h1 {{ \"{text}\" }} }} }}\n}}\n"
-        ),
-    )
-    .unwrap();
-}
+use common::{
+    Dev, EVENTS_PATH, EventStream, dev_script, get, get_document, new_app, write_home_page,
+};
 
 fn assert_reload(tab: &EventStream) {
     let event = tab.next();

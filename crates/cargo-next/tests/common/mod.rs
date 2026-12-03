@@ -133,6 +133,19 @@ pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Writes the home page `cargo next new` generates into `app`, with `text`
+/// in its heading.
+pub fn write_home_page(app: &Path, text: &str) {
+    std::fs::write(
+        app.join("app/page.rs"),
+        format!(
+            "use next::{{View, rsx}};\n\n\
+             pub fn page() -> impl View {{\n    rsx! {{ main {{ h1 {{ \"{text}\" }} }} }}\n}}\n"
+        ),
+    )
+    .unwrap();
+}
+
 /// A 1×1 ICO, the bytes of a favicon.
 pub const FAVICON: &[u8] = &[
     0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0,

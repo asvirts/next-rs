@@ -6,29 +6,16 @@
 
 mod common;
 
-use std::path::Path;
 use std::time::Duration;
 
 use common::{
     CLIENT_PATH, Dev, EVENTS_PATH, EventStream, add_public_files, assert_serves_public_files,
-    dev_script, get, new_app,
+    dev_script, get, new_app, write_home_page,
 };
 
 /// The time between the saves of a burst: long enough for each to arrive as
 /// its own file event, well inside the debounce window.
 const SAVE_GAP: Duration = Duration::from_millis(20);
-
-/// The page `cargo next new` generates, with `text` in its heading.
-fn write_home_page(app: &Path, text: &str) {
-    std::fs::write(
-        app.join("app/page.rs"),
-        format!(
-            "use next::{{View, rsx}};\n\n\
-             pub fn page() -> impl View {{\n    rsx! {{ main {{ h1 {{ \"{text}\" }} }} }}\n}}\n"
-        ),
-    )
-    .unwrap();
-}
 
 #[test]
 fn editing_the_home_page_reloads_open_tabs_with_the_new_html() {
