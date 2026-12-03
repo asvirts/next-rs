@@ -1,0 +1,82 @@
+//! The poll-scoped request context.
+//!
+//! Each request future is wrapped in [`WithContext`], which installs the
+//! request's context in a thread-local for the length of every poll and
+//! removes it afterwards. Code running inside the request, however deeply
+//! nested, reaches it ambiently, on any executor, without task-locals.
+
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use crate::{Mode, Platform};
+
+/// What a request carries ambiently.
+#[derive(Debug)]
+pub(crate) struct RequestContext {
+    pub platform: Platform,
+    #[allow(dead_code)] // read once dev and production behaviour differ
+    pub mode: Mode,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<RequestContext>>> = const { RefCell::new(None) };
+}
+
+/// Returned by ambient functions such as [`platform`] when they're called
+/// outside a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRequestContext;
+
+impl std::fmt::Display for NoRequestContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("called outside a next.rs request")
+    }
+}
+
+impl std::error::Error for NoRequestContext {}
+
+/// The current request's Platform. Outside a request this returns
+/// `Err(NoRequestContext)`; it never panics.
+pub fn platform() -> Result<Platform, NoRequestContext> {
+    CURRENT
+        .with(|c| c.borrow().as_ref().map(|ctx| ctx.platform.clone()))
+        .ok_or(NoRequestContext)
+}
+
+/// A future that runs with a request context installed during every poll.
+pub(crate) struct WithContext<F> {
+    ctx: Arc<RequestContext>,
+    fut: Pin<Box<F>>,
+}
+
+impl<F> WithContext<F> {
+    pub fn new(ctx: Arc<RequestContext>, fut: F) -> Self {
+        Self {
+            ctx,
+            fut: Box::pin(fut),
+        }
+    }
+}
+
+/// Restores the previous context when a poll ends, even if it panics.
+struct Restore(Option<Arc<RequestContext>>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        CURRENT.with(|c| *c.borrow_mut() = previous);
+    }
+}
+
+impl<F: Future> Future for WithContext<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let ctx = self.ctx.clone();
+        let _restore = Restore(CURRENT.with(|c| c.borrow_mut().replace(ctx)));
+        self.fut.as_mut().poll(cx)
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "next-hyper"
+description = "The self-host Adapter for next.rs: serves an app with hyper and tokio."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio", "service"] }
+next-server.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros"] }

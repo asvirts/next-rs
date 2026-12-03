@@ -1,0 +1,13 @@
+[package]
+name = "next-server"
+description = "The next.rs server core: a runtime-agnostic tower::Service, the router runtime and the Platform."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body.workspace = true
+next-view.workspace = true
+tower-service.workspace = true

@@ -1,0 +1,11 @@
+use next::{View, rsx};
+
+/// The home page, served at `/`.
+pub fn page() -> impl View {
+    rsx! {
+        main {
+            h1 { "Hello from next.rs" }
+            p { "Get started by editing app/page.rs." }
+        }
+    }
+}
