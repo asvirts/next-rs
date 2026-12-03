@@ -118,6 +118,16 @@ _Avoid_: Snapshot, frozen page, bfcache entry
 Server-rendered content passed into an island as its children. The island can place, show and hide it, but never re-render it.
 _Avoid_: Donut, hole, portal
 
+### Styling
+
+**App stylesheet**:
+The one stylesheet every page of the app links: its global CSS, Tailwind's output, and all of its CSS Modules.
+_Avoid_: Bundle, global CSS, main.css
+
+**CSS Module**:
+A stylesheet whose class names belong to the file that defines them. They're renamed at build time so they can't clash, and Rust code refers to them by typed names. An inline `style!{}` block is a CSS Module too.
+_Avoid_: Scoped CSS, styled component, CSS-in-Rust
+
 ### Caching
 
 **Cache entry**:
@@ -157,7 +167,7 @@ The compilation of the app crate for the browser, under `--cfg next_islands`. It
 _Avoid_: Client build, frontend build, WASM build
 
 **Build ID**:
-The content hash of the islands bundle. It changes whenever anything the browser runs or links to changes, so an open tab can tell that a deploy has left it behind.
+The content hash of the islands bundle and the app stylesheet. It changes whenever anything the browser runs or links to changes, so an open tab can tell that a deploy has left it behind.
 _Avoid_: Deployment ID, version, release
 
 ### Tooling

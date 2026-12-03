@@ -1,5 +1,7 @@
 # The build ID is the islands bundle's hash, and every build includes a host-native server
 
+> Amended by ADR-0018: the Build ID also hashes the app stylesheet.
+
 `cargo next build` runs in a fixed order:
 
 1. **Islands build:** cargo for wasm32 with `--cfg next_islands` (ADR-0009), then wasm-bindgen and wasm-opt, then the content hash. The result is a manifest holding the bundle's hashed URL and the build ID.
