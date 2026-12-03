@@ -18,3 +18,7 @@ We chose build.rs because it's the only place that works with plain cargo, `carg
 - Every app has a three-line build.rs, which `cargo next new` scaffolds.
 - Type errors in route files surface through generated code, so the generated calls go through traits marked `#[diagnostic::on_unimplemented]` that name the file and the expected signature.
 - Optional exports (route.rs methods, and later metadata or static params) are found without parsing: the user's names shadow defaults through a block-scoped glob import. The fallback, if that proves brittle, is a syn scan for `pub fn` names only.
+
+## Amendment (2026-12-03)
+
+The generated file is `$OUT_DIR/next_routes.rs`, not `$OUT_DIR/routes.rs`: the `next_` prefix keeps it from clashing with a file another build script, or a dependency's, might write to the same `OUT_DIR`. `next::app!()` includes it by that name. Nothing else in this decision changes.

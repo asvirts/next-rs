@@ -18,6 +18,10 @@ _Avoid_: Client component, universal component
 A component marked `#[client]` that is server-rendered and then hydrated in the browser as WASM. Its props cross from server to client.
 _Avoid_: Client component, hydrated component, widget
 
+**Props builder**:
+The builder `#[component]` generates for a component's props, which `rsx!` fills from the attributes written on the component. Its type records which props have been set, so leaving out a required prop is a compile error that names it.
+_Avoid_: Props struct, constructor, props object
+
 ### Reactivity
 
 **Signal**:
@@ -68,6 +72,10 @@ _Avoid_: Path part, slug folder
 A folder in parentheses, such as `(shop)`, that organizes route files without adding to the URL.
 _Avoid_: Group folder, layout group
 
+**Private folder**:
+A folder whose name starts with `_`, such as `_lib`. It and everything inside it are left out of routing, so it can hold any files, even ones named like route files.
+_Avoid_: Hidden folder, ignored folder, underscore folder
+
 **Route file**:
 A file under `app/` whose name the framework gives meaning to: a page, layout, loading state, error boundary, not-found boundary or route handler.
 _Avoid_: Special file, convention file
@@ -79,6 +87,14 @@ _Avoid_: API route, endpoint
 **Middleware**:
 The app's one function that sees each request before it is routed, for the paths it matches. It can let the request through, rewrite it to another page, redirect it, or answer it itself, and it runs before cached pages too.
 _Avoid_: Proxy, interceptor, filter
+
+**NotFound**:
+The outcome a page, layout or component returns, as `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The framework answers with the not-found page and a 404, as it answers a URL no page matches, and logs nothing.
+_Avoid_: 404 error, missing page
+
+**Redirect**:
+The outcome a page, layout or component returns, as `Err(Redirect::to(Route::About).into())` or through `?`, to send the visitor to another Route instead: a 307, or a 308 from `Redirect::permanent`. Like NotFound it is returned as an error but isn't a failure.
+_Avoid_: Redirect error, raw redirect
 
 ### Rendering
 
@@ -95,7 +111,7 @@ A Suspense boundary whose content can't be known before a request arrives, becau
 _Avoid_: Hole, dynamic hole, postponed boundary
 
 **Error boundary**:
-The region a segment's error page replaces when anything inside it fails.
+The region a segment's `error.rs` replaces when anything inside it fails. The one in the root segment is the root Error boundary.
 _Avoid_: Catch block, error page
 
 **Soft navigation**:
@@ -179,3 +195,11 @@ _Avoid_: next.config, settings, options
 **Agent feedback**:
 A report about a problem with next.rs itself that a coding agent drafts while working on an app. `cargo next feedback` turns it into a prefilled GitHub issue, which a human reviews and submits.
 _Avoid_: Telemetry, crash report, auto-report
+
+**Error overlay**:
+The page `cargo next dev` shows instead of the app while the app can't be served: the compiler's errors when a build fails, or the exit status and last output of a server that crashed. A tab showing it reloads by itself once a later build serves.
+_Avoid_: Error page, red screen, error boundary
+
+**Dev endpoints**:
+The paths under `/_next/dev/` that `cargo next dev` answers itself instead of the app: the dev script every page loads (`/_next/dev/client.js`) and the stream of reload events it listens to (`/_next/dev/events`).
+_Avoid_: HMR, hot reload socket, dev API
