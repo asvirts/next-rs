@@ -72,6 +72,10 @@ _Avoid_: Special file, convention file
 A route file that answers HTTP requests for its segment with a raw response instead of a page.
 _Avoid_: API route, endpoint
 
+**Middleware**:
+The app's one function that sees each request before it is routed, for the paths it matches. It can let the request through, rewrite it to another page, redirect it, or answer it itself, and it runs before cached pages too.
+_Avoid_: Proxy, interceptor, filter
+
 ### Rendering
 
 **Shell**:
