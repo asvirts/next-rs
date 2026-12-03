@@ -476,7 +476,15 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
          ::std::string::ToString::to_string(&self)\n    }}\n}}\n\n\
          impl ::next::server::IntoPath for &Route {{\n    \
          fn into_path(self) -> ::std::string::String {{\n        \
-         ::std::string::ToString::to_string(self)\n    }}\n}}\n"
+         ::std::string::ToString::to_string(self)\n    }}\n}}\n\n\
+         /// A Route is an `Href` without a query or a hash, so anything that takes\n\
+         /// `impl Into<Href>`, such as `Link`'s `href`, takes a Route too.\n\
+         impl ::core::convert::From<Route> for ::next::Href {{\n    \
+         fn from(route: Route) -> Self {{\n        \
+         ::next::server::__private::href(&route)\n    }}\n}}\n\n\
+         impl ::core::convert::From<&Route> for ::next::Href {{\n    \
+         fn from(route: &Route) -> Self {{\n        \
+         ::next::server::__private::href(route)\n    }}\n}}\n"
     )
     .unwrap();
 }
