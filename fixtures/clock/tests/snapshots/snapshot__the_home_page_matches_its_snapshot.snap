@@ -1,0 +1,16 @@
+---
+source: fixtures/clock/tests/snapshot.rs
+expression: "app.get(\"/\").await.html()"
+---
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Clock</title>
+  </head>
+  <body>
+    <main>
+      <p id="now">1767225600</p>
+    </main>
+  </body>
+</html>

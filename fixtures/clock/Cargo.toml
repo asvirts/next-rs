@@ -12,5 +12,6 @@ next.workspace = true
 next-build.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 next-test.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
