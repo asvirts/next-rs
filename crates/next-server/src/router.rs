@@ -29,8 +29,17 @@ impl std::fmt::Debug for Page {
 
 /// Answers one request, in Next's order: the trailing-slash 308, then the
 /// pages, then the built-in 404. `public/` files and middleware slot in
-/// before the pages later.
+/// before the pages later. A HEAD gets the response a GET would, without the
+/// body.
 pub(crate) fn handle(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
+    let mut res = respond(app, method, uri);
+    if method == Method::HEAD {
+        *res.body_mut() = Body::empty();
+    }
+    res
+}
+
+fn respond(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
     if let Some(location) = without_trailing_slash(uri) {
         return responses::permanent_redirect(&location);
     }
@@ -41,11 +50,7 @@ pub(crate) fn handle(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
     if method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    let mut res = render(page);
-    if method == Method::HEAD {
-        *res.body_mut() = Body::empty();
-    }
-    res
+    render(page)
 }
 
 fn render(page: Page) -> Response<Body> {
