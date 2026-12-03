@@ -63,6 +63,17 @@ pub fn load(dir: &Path, mode: Mode) -> Result<EnvFiles, String> {
     Ok(loaded)
 }
 
+/// The line the dev and production servers' banners list the loaded `.env`
+/// files on, as `next dev` and `next start` do, highest precedence first:
+/// `  - Environments: .env.local, .env`. `None` when no file was loaded.
+pub fn banner_line<S: AsRef<str>>(files: &[S]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = files.iter().map(AsRef::as_ref).collect();
+    Some(format!("  - Environments: {}", names.join(", ")))
+}
+
 /// Parses the text of a `.env` file into its variables, in order, the way
 /// Next's dotenv does:
 ///

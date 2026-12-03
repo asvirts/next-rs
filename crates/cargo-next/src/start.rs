@@ -22,10 +22,13 @@ pub fn run(host: &str, port: u16) -> Result<()> {
         build::build(&project)?;
     }
 
+    let loaded = env::load(&project.dir, Mode::Production)?;
     let mut command = Command::new(&server);
     command
         .args(["--host", host, "--port", &port.to_string()])
-        .envs(env::load(&project.dir, Mode::Production)?.vars)
+        // For its banner: the server doesn't read the files itself.
+        .args(["--env-files", &loaded.files.join(",")])
+        .envs(loaded.vars)
         .current_dir(&project.dir);
     exec(command).with_context(|| format!("couldn't start {}", server.display()))
 }

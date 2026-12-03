@@ -311,6 +311,13 @@ impl Start {
             .expect("cargo next start stopped printing")
     }
 
+    /// The next stdout line, which must come soon.
+    pub fn next_line(&self) -> String {
+        self.stdout
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no line came")
+    }
+
     fn try_wait_for_line(&self, matches: impl Fn(&str) -> bool) -> Option<String> {
         loop {
             let line = self.stdout.recv_timeout(BUILD_TIMEOUT).ok()?;
@@ -394,6 +401,13 @@ impl Dev {
                 return line;
             }
         }
+    }
+
+    /// The next stdout line, which must come soon.
+    pub fn next_line(&self) -> String {
+        self.stdout
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no line came")
     }
 }
 

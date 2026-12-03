@@ -106,10 +106,7 @@ async fn serve(
     })?;
 
     let server = Server::start(&project, exe).await?;
-    println!(
-        "  ▲ next.rs {} (dev)\n  - Local: http://localhost:{port}\n",
-        env!("CARGO_PKG_VERSION")
-    );
+    print_banner(&project, port)?;
 
     let (state_tx, state) = watch::channel(State::Ready(server.port));
     let (reloads, _) = broadcast::channel(16);
@@ -132,6 +129,20 @@ async fn serve(
         result = supervisor.run() => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
+}
+
+/// Says where the dev server is, and which `.env` files it loaded.
+fn print_banner(project: &Project, port: u16) -> Result<()> {
+    println!(
+        "  ▲ next.rs {} (dev)\n  - Local: http://localhost:{port}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let loaded = env::load(&project.dir, Mode::Development)?;
+    if let Some(line) = next_server::env_files::banner_line(&loaded.files) {
+        println!("{line}");
+    }
+    println!();
+    Ok(())
 }
 
 /// A change to a file `cargo next dev` watches, ordered by how much it needs

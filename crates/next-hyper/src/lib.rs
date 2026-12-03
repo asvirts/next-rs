@@ -95,6 +95,9 @@ struct Options {
     /// Exit when stdin closes, so a dev child never outlives `cargo next dev`,
     /// even when that process is killed.
     watch_stdin: bool,
+    /// The `.env` files `cargo next start` loaded into the environment, for
+    /// the banner to list.
+    env_files: Vec<String>,
 }
 
 /// Reads the server's options from its arguments (without the program
@@ -105,6 +108,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
     let mut host = String::from("0.0.0.0");
     let mut port: u16 = 3000;
     let mut watch_stdin = false;
+    let mut env_files = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -114,6 +118,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             }
             "--host" | "-H" => host = args.next().ok_or("--host needs a value")?,
             "--watch-stdin" => watch_stdin = true,
+            "--env-files" => {
+                let v = args.next().ok_or("--env-files needs a value")?;
+                env_files = v
+                    .split(',')
+                    .filter(|f| !f.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
             other => {
                 return Err(format!(
                     "unknown argument `{other}`; expected --port, --host"
@@ -126,7 +138,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         .ok()
         .and_then(|mut addrs| addrs.next())
         .ok_or_else(|| format!("invalid host `{host}`"))?;
-    Ok(Options { addr, watch_stdin })
+    Ok(Options {
+        addr,
+        watch_stdin,
+        env_files,
+    })
 }
 
 /// How long a stopping server waits for the requests it's answering to
@@ -181,10 +197,14 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
                 ip => ip.to_string(),
             };
             println!(
-                "  ▲ next.rs {}\n  - Local: http://{host}:{}\n",
+                "  ▲ next.rs {}\n  - Local: http://{host}:{}",
                 env!("CARGO_PKG_VERSION"),
                 opts.addr.port()
             );
+            if let Some(line) = next_server::env_files::banner_line(&opts.env_files) {
+                println!("{line}");
+            }
+            println!();
         }
         serve(listener, app.service(platform(mode), mode), shutdown).await;
         Ok::<_, String>(())

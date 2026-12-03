@@ -74,6 +74,11 @@ fn dev_loads_development_env_files_and_restarts_without_a_build_when_one_changes
         ],
     );
     let dev = Dev::start_with_env(&app, &[("REAL_VAR", "real")]);
+    // The files it loaded, highest precedence first, as `next dev` lists them.
+    assert_eq!(
+        dev.next_line(),
+        "  - Environments: .env.development.local, .env.local, .env.development, .env"
+    );
 
     let (head, body) = get(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -128,6 +133,10 @@ fn start_loads_production_env_files_and_a_real_variable_wins() {
         ],
     );
     let server = Start::run_with_env(&app, &[("REAL_VAR", "real")]);
+    assert_eq!(
+        server.next_line(),
+        "  - Environments: .env.production, .env"
+    );
 
     let (head, body) = get(server.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
