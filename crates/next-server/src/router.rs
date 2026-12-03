@@ -1,10 +1,10 @@
-//! The request pipeline: the trailing-slash redirect, page routing, the
-//! methods a page answers, and the built-in 404.
+//! The request pipeline: the trailing-slash redirect, `public/` files, page
+//! routing, the methods a page answers, and the built-in 404.
 
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{AnyView, Html, View as _};
 
-use crate::{App, Body, Mode, responses};
+use crate::{App, Body, Files, Mode, public, responses};
 
 /// The script `cargo next dev` serves, which reloads the page when the app is
 /// rebuilt. Only documents from the dev entry load it.
@@ -32,20 +32,38 @@ impl std::fmt::Debug for Page {
 }
 
 /// Answers one request, in Next's order: the trailing-slash 308, then the
-/// pages, then the built-in 404. `public/` files and middleware slot in
-/// before the pages later. A HEAD gets the response a GET would, without the
-/// body.
-pub(crate) fn handle(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
-    let mut res = respond(app, mode, method, uri);
+/// `public/` files (Next's filesystem step), then the pages, then the
+/// built-in 404. Middleware slots in before the files later. A HEAD gets the
+/// response a GET would, without the body.
+pub(crate) async fn handle(
+    app: &App,
+    files: &dyn Files,
+    mode: Mode,
+    method: &Method,
+    uri: &Uri,
+) -> Response<Body> {
+    let mut res = respond(app, files, mode, method, uri).await;
     if method == Method::HEAD {
         *res.body_mut() = Body::empty();
     }
     res
 }
 
-fn respond(app: &App, mode: Mode, method: &Method, uri: &Uri) -> Response<Body> {
+async fn respond(
+    app: &App,
+    files: &dyn Files,
+    mode: Mode,
+    method: &Method,
+    uri: &Uri,
+) -> Response<Body> {
     if let Some(location) = without_trailing_slash(uri) {
         return responses::permanent_redirect(&location);
+    }
+    // Files answer only GET and HEAD; other methods go on to the pages.
+    if (method == Method::GET || method == Method::HEAD)
+        && let Some(res) = public::serve(files, uri.path()).await
+    {
+        return res;
     }
     let Some(page) = app.find(uri.path()) else {
         return responses::not_found();

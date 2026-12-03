@@ -12,6 +12,7 @@ mod body;
 mod capability;
 mod context;
 mod manifest;
+mod public;
 mod responses;
 mod route;
 mod router;

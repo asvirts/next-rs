@@ -279,6 +279,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-public"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-routing"
 version = "0.0.0"
 dependencies = [

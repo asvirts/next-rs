@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
-use next_server::{BoxFuture, Clock, Env, Platform, PlatformBuilder};
+use bytes::Bytes;
+use next_server::{BoxFuture, Clock, Env, Files, Platform, PlatformBuilder};
 
 /// The instant a [`TestClock`] starts at: 2026-01-01T00:00:00Z.
 const START: Duration = Duration::from_secs(1_767_225_600);
@@ -149,6 +151,28 @@ pub struct TestEnv {
 impl Env for TestEnv {
     fn var(&self, name: &str) -> Option<String> {
         self.vars.get(name).cloned()
+    }
+}
+
+/// The Test Platform's Files: the app's `public/` folder, read from disk on
+/// every request, so a test sees the files as they are now.
+#[derive(Debug, Clone)]
+pub struct PublicFiles {
+    dir: PathBuf,
+}
+
+impl PublicFiles {
+    /// The files in `dir`, served at the site root.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+}
+
+impl Files for PublicFiles {
+    fn get(&self, path: &str) -> BoxFuture<'_, Option<Bytes>> {
+        // The server core hands over only paths that stay inside the folder.
+        let file = self.dir.join(path.trim_start_matches('/'));
+        Box::pin(async move { std::fs::read(file).ok().map(Bytes::from) })
     }
 }
 
