@@ -9,7 +9,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Dev, EventStream, get_document, new_app};
+use common::{Dev, EventStream, get, get_document, new_app};
 
 const EVENTS: &str = "/_next/dev/events";
 const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
@@ -62,6 +62,17 @@ fn a_type_error_shows_the_overlay_until_the_page_is_fixed() {
     // The overlay listens for the next good build.
     assert!(body.contains(DEV_SCRIPT), "{body}");
 
+    // A request for anything but a document gets the errors as text.
+    let (head, body) = get(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: text/plain; charset=utf-8"),
+        "{head}"
+    );
+    assert!(body.contains("app/page.rs:4:"), "{body}");
+    assert!(body.contains("mismatched types"), "{body}");
+
     write_home_page(&app, "Fixed");
     assert_reload(&tab);
     let (head, body) = get_document(dev.port, "/");
@@ -97,4 +108,55 @@ fn a_route_codegen_error_from_build_rs_shows_in_the_overlay() {
     let (head, body) = get_document(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains("<h1>Hello from next.rs</h1>"), "{body}");
+}
+
+/// No app code runs at startup in this milestone, so the app registers a
+/// function the loader runs before `main`, as code in a server's startup
+/// would run. It panics, then exits as a panicking `main` does.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_server_that_panics_on_startup_shows_its_exit_status_and_panic_in_the_overlay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "startup-panic");
+    let dev = Dev::start(&app);
+    let tab = EventStream::open(dev.port, EVENTS);
+
+    let lib = app.join("src/lib.rs");
+    let good_lib = std::fs::read_to_string(&lib).unwrap();
+    std::fs::write(
+        &lib,
+        format!(
+            "{good_lib}\n\
+             #[used]\n\
+             #[cfg_attr(target_os = \"macos\", unsafe(link_section = \"__DATA,__mod_init_func\"))]\n\
+             #[cfg_attr(target_os = \"linux\", unsafe(link_section = \".init_array\"))]\n\
+             static STARTUP: extern \"C\" fn() = startup;\n\n\
+             extern \"C\" fn startup() {{\n    \
+             let _ = std::panic::catch_unwind(|| panic!(\"DATABASE_URL is not set\"));\n    \
+             std::process::exit(101);\n}}\n"
+        ),
+    )
+    .unwrap();
+    // Referenced from the page, so the linker keeps it.
+    std::fs::write(
+        app.join("app/page.rs"),
+        "use next::{View, rsx};\n\n\
+         pub fn page() -> impl View {\n    std::hint::black_box(&crate::STARTUP);\n    \
+         rsx! { main { h1 { \"Never served\" } } }\n}\n",
+    )
+    .unwrap();
+    assert_reload(&tab);
+
+    let (head, body) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(body.contains("exit status: 101"), "{body}");
+    assert!(body.contains("DATABASE_URL is not set"), "{body}");
+    assert!(body.contains(DEV_SCRIPT), "{body}");
+
+    std::fs::write(&lib, good_lib).unwrap();
+    write_home_page(&app, "Started");
+    assert_reload(&tab);
+    let (head, body) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.contains("<h1>Started</h1>"), "{body}");
 }
