@@ -9,7 +9,7 @@ use crate::build;
 use crate::env::{self, Mode};
 use crate::project::Project;
 
-pub fn run(port: u16) -> Result<()> {
+pub fn run(host: &str, port: u16) -> Result<()> {
     let project = Project::discover()?;
     let server = project.hyper_server();
     let built = std::fs::metadata(&server).and_then(|m| m.modified()).ok();
@@ -24,7 +24,7 @@ pub fn run(port: u16) -> Result<()> {
 
     let mut command = Command::new(&server);
     command
-        .args(["--port", &port.to_string()])
+        .args(["--host", host, "--port", &port.to_string()])
         .envs(env::load(&project.dir, Mode::Production)?.vars)
         .current_dir(&project.dir);
     exec(command).with_context(|| format!("couldn't start {}", server.display()))

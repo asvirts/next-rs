@@ -97,11 +97,15 @@ struct Options {
     watch_stdin: bool,
 }
 
-fn parse_args() -> Result<Options, String> {
-    let mut host = String::from("127.0.0.1");
+/// Reads the server's options from its arguments (without the program
+/// name).
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+    // Every interface, as `next start` listens: a server in a container or
+    // behind a proxy is reached from outside the machine.
+    let mut host = String::from("0.0.0.0");
     let mut port: u16 = 3000;
     let mut watch_stdin = false;
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" | "-p" => {
@@ -117,9 +121,11 @@ fn parse_args() -> Result<Options, String> {
             }
         }
     }
-    let addr = format!("{host}:{port}")
-        .parse()
-        .map_err(|_| format!("invalid address `{host}:{port}`"))?;
+    // An IP address, or a name such as `localhost` to look up.
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .ok_or_else(|| format!("invalid host `{host}`"))?;
     Ok(Options { addr, watch_stdin })
 }
 
@@ -128,7 +134,7 @@ fn parse_args() -> Result<Options, String> {
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serves `app` in `mode` on the address given on the command line
-/// (`--host`, default 127.0.0.1, and `--port`, default 3000), until SIGTERM
+/// (`--host`, default 0.0.0.0, and `--port`, default 3000), until SIGTERM
 /// or Ctrl-C, then finishes the requests in flight (for up to
 /// [`DRAIN_TIMEOUT`]) and exits 0. Never returns.
 pub fn run(app: App, mode: Mode) -> ! {
@@ -146,7 +152,7 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .try_init();
-    let opts = parse_args().unwrap_or_else(|e| {
+    let opts = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(2)
     });
@@ -267,5 +273,29 @@ fn shutdown_signal() -> impl Future<Output = ()> {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(args: &[&str]) -> Result<Options, String> {
+        parse_args(args.iter().map(|a| (*a).to_owned()))
+    }
+
+    #[test]
+    fn the_server_listens_on_every_interface_on_port_3000_by_default() {
+        assert_eq!(args(&[]).unwrap().addr, "0.0.0.0:3000".parse().unwrap());
+    }
+
+    #[test]
+    fn host_and_port_can_be_given() {
+        let opts = args(&["-H", "127.0.0.1", "--port", "8080"]).unwrap();
+        assert_eq!(opts.addr, "127.0.0.1:8080".parse().unwrap());
+        let opts = args(&["--host", "::1", "-p", "1"]).unwrap();
+        assert_eq!(opts.addr, "[::1]:1".parse().unwrap());
+        let opts = args(&["--host", "localhost"]).unwrap();
+        assert!(opts.addr.ip().is_loopback(), "{:?}", opts.addr);
     }
 }

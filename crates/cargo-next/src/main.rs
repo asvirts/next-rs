@@ -46,6 +46,10 @@ enum Command {
         /// The port to listen on.
         #[arg(short, long, default_value_t = 3000)]
         port: u16,
+        /// The host to listen on. Every interface by default, as `next start`
+        /// listens.
+        #[arg(short = 'H', long, visible_alias = "host", default_value = "0.0.0.0")]
+        hostname: String,
     },
 }
 
@@ -55,7 +59,7 @@ fn main() -> ExitCode {
         Command::New { name, next_path } => new::run(&name, next_path.as_deref()),
         Command::Dev { port } => dev::run(port),
         Command::Build => build::run(),
-        Command::Start { port } => start::run(port),
+        Command::Start { port, hostname } => start::run(&hostname, port),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
