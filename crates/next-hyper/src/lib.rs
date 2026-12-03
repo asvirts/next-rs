@@ -7,12 +7,14 @@
 
 use std::io::Read as _;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use bytes::Bytes;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
-use next_server::{App, AppService, BoxFuture, Clock, Env, Platform};
+use next_server::{App, AppService, BoxFuture, Clock, Env, Files, Platform};
 use tokio::net::TcpListener;
 
 pub use next_server::{Manifest, Mode};
@@ -42,9 +44,48 @@ impl Env for ProcessEnv {
     }
 }
 
-/// The Platform this Adapter gives the app.
-pub fn platform() -> Platform {
-    Platform::builder(SystemClock, ProcessEnv).build()
+/// Files read from a folder on disk on every request, so an edit shows up
+/// without a restart.
+#[derive(Debug, Clone)]
+pub struct FolderFiles {
+    dir: PathBuf,
+}
+
+impl FolderFiles {
+    /// The files in `dir`, served at the site root.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// The folder this Adapter serves files from in `mode`: the `static/`
+    /// folder beside the server binary in production (`cargo next build`
+    /// copies `public/` there), and otherwise the app's `public/` folder,
+    /// which `cargo next dev` runs the server in.
+    pub fn for_mode(mode: Mode) -> Self {
+        let dir = match mode {
+            Mode::Production => std::env::current_exe()
+                .ok()
+                .and_then(|exe| Some(exe.parent()?.join("static")))
+                .unwrap_or_else(|| PathBuf::from("static")),
+            Mode::Development | Mode::Test => PathBuf::from("public"),
+        };
+        Self::new(dir)
+    }
+}
+
+impl Files for FolderFiles {
+    fn get(&self, path: &str) -> BoxFuture<'_, Option<Bytes>> {
+        // The server core hands over only paths that stay inside the folder.
+        let file = self.dir.join(path.trim_start_matches('/'));
+        Box::pin(async move { tokio::fs::read(file).await.ok().map(Bytes::from) })
+    }
+}
+
+/// The Platform this Adapter gives the app in `mode`.
+pub fn platform(mode: Mode) -> Platform {
+    Platform::builder(SystemClock, ProcessEnv)
+        .files(FolderFiles::for_mode(mode))
+        .build()
 }
 
 /// Options read from the command line of the generated server binary.
@@ -130,7 +171,7 @@ pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
             );
         }
         tokio::select! {
-            () = serve(listener, app.service(platform(), mode)) => {}
+            () = serve(listener, app.service(platform(mode), mode)) => {}
             () = shutdown => {}
         }
         Ok::<_, String>(())

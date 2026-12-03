@@ -22,7 +22,14 @@ pub trait Clock: Send + Sync + 'static {
 /// The static-files Capability: the app's `public/` files. It gives no general
 /// access to a disk.
 pub trait Files: Send + Sync + 'static {
-    /// The file served at `path` (such as `/favicon.ico`), if there is one.
+    /// The file served at `path`, if there is one: its bytes, or `None` for a
+    /// missing file or a folder.
+    ///
+    /// `path` is the decoded request path, such as `/favicon.ico` or
+    /// `/docs/read me.txt`. The server core checks it first: it starts with
+    /// `/` and has at least one segment, and no segment is empty, `.` or
+    /// `..`, or holds a decoded slash, a backslash or a NUL, so a Capability
+    /// that reads a folder never reads outside it.
     fn get(&self, path: &str) -> BoxFuture<'_, Option<Bytes>>;
 }
 

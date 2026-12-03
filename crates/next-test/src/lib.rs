@@ -32,11 +32,12 @@ pub use html::{Document, Selection};
 /// Runs an `async fn` test on a current-thread runtime with a fresh Test
 /// Platform installed, so `next::platform()` works in the test body.
 pub use next_macros::test;
-/// Expands to this crate's app on a fresh Test Platform, as a [`TestApp`].
+/// Expands to this crate's app on a fresh Test Platform, as a [`TestApp`],
+/// serving the files in the crate's `public/` folder.
 /// `app!(builder)` runs it on the Platform a [`TestAppBuilder`] describes
 /// instead: `next_test::app!(TestApp::builder().clock(my_clock))`.
 pub use next_macros::test_app as app;
-pub use platform::{TestClock, TestEnv, test_platform};
+pub use platform::{PublicFiles, TestClock, TestEnv, test_platform};
 
 /// An app running on a Test Platform. Requests go straight through its
 /// Service.
@@ -48,8 +49,9 @@ pub struct TestApp {
 }
 
 impl TestApp {
-    /// Runs `app` on a fresh Test Platform. `next_test::app!()` calls this
-    /// with the current crate's app.
+    /// Runs `app` on a fresh Test Platform with no files. `next_test::app!()`
+    /// does the same for the current crate's app, and serves its `public/`
+    /// folder too.
     pub fn new(app: App) -> Self {
         Self::builder().build(app)
     }
@@ -61,6 +63,7 @@ impl TestApp {
         TestAppBuilder {
             platform: test_platform().clock(clock.clone()),
             clock: Some(clock),
+            files_swapped: false,
         }
     }
 
@@ -111,6 +114,8 @@ pub struct TestAppBuilder {
     platform: PlatformBuilder,
     /// The Clock in the Platform, when it's a [`TestClock`].
     clock: Option<TestClock>,
+    /// Whether [`TestAppBuilder::files`] replaced the app's `public/` files.
+    files_swapped: bool,
 }
 
 impl TestAppBuilder {
@@ -123,9 +128,11 @@ impl TestAppBuilder {
         self
     }
 
-    /// Swaps the Files Capability. The Test Platform's default has no files.
+    /// Swaps the Files Capability. `next_test::app!(..)` otherwise serves the
+    /// app's `public/` folder.
     pub fn files(mut self, files: impl Files) -> Self {
         self.platform = self.platform.files(files);
+        self.files_swapped = true;
         self
     }
 
@@ -135,8 +142,9 @@ impl TestAppBuilder {
         self
     }
 
-    /// Runs `app` on this Platform. `next_test::app!(builder)` calls this with
-    /// the current crate's app.
+    /// Runs `app` on this Platform. Unless [`TestAppBuilder::files`] swapped
+    /// them, it has no files: `next_test::app!(builder)` gives the app its
+    /// `public/` folder as well.
     pub fn build(self, app: App) -> TestApp {
         TestApp {
             service: app.service(self.platform.build(), Mode::Test),
@@ -170,6 +178,11 @@ impl TestResponse {
         &self.headers
     }
 
+    /// The body's bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.body
+    }
+
     /// The body as text. Panics if it isn't UTF-8.
     pub fn text(&self) -> &str {
         std::str::from_utf8(&self.body).expect("response body is not UTF-8")
@@ -191,6 +204,24 @@ pub fn with_platform<F: Future>(platform: Platform, fut: F) -> impl Future<Outpu
 #[doc(hidden)]
 pub mod __private {
     use std::future::Future;
+
+    use next_server::App;
+
+    use crate::{PublicFiles, TestApp, TestAppBuilder};
+
+    /// What `next_test::app!(..)` expands to: `app` on `builder`'s Platform,
+    /// serving the `public/` folder of the crate in `manifest_dir` unless the
+    /// builder swapped the Files.
+    pub fn app(builder: TestAppBuilder, app: App, manifest_dir: &str) -> TestApp {
+        let builder = if builder.files_swapped {
+            builder
+        } else {
+            builder.files(PublicFiles::new(
+                std::path::Path::new(manifest_dir).join("public"),
+            ))
+        };
+        builder.build(app)
+    }
 
     /// Runs a test's future to completion on a current-thread runtime, with a
     /// fresh Test Platform installed.

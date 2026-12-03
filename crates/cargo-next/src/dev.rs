@@ -6,6 +6,8 @@
 //! app's development `.env` files loaded, and a change to one of them
 //! restarts it without a rebuild. Open tabs load a small dev
 //! script that listens for reload events on an SSE stream the proxy serves.
+//! The child reads `public/` on every request, so a change there only
+//! reloads the tabs.
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -119,42 +121,52 @@ async fn serve(
     }
 }
 
-/// A change to a file `cargo next dev` watches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A change to a file `cargo next dev` watches, ordered by how much it needs
+/// redone: a burst of changes does what its greatest one needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Change {
-    /// A file the Server build reads: the server must be rebuilt.
-    Sources,
+    /// A file under `public/`, which the server reads on every request: open
+    /// tabs only need a reload.
+    Public,
     /// A development `.env` file: the server must be restarted.
     Env,
+    /// A file the Server build reads: the server must be rebuilt.
+    Sources,
 }
 
 /// Watches the files the Server build reads (the app's sources, its build.rs
-/// and its Cargo.toml) and its development `.env` files, and sends each
-/// change.
+/// and its Cargo.toml), its development `.env` files and its `public/`
+/// folder, and sends each change.
 fn watch_sources(
     project: &Project,
     changes: mpsc::UnboundedSender<Change>,
 ) -> Result<RecommendedWatcher> {
     let dir = &project.dir;
+    let public = dir.join("public");
     let source_dirs = [dir.join("src"), dir.join("app")];
     let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
     let env_files = Mode::Development.files().map(|name| dir.join(name));
-    let watched = (source_dirs.clone(), files, env_files);
+    let watched = (source_dirs.clone(), files, env_files, public.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let Ok(event) = event else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let (dirs, files, env_files) = &watched;
+        let (dirs, files, env_files, public) = &watched;
         let paths = &event.paths;
-        if paths
+        let change = if paths
             .iter()
             .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)))
         {
-            let _ = changes.send(Change::Sources);
+            Change::Sources
         } else if paths.iter().any(|p| env_files.contains(p)) {
-            let _ = changes.send(Change::Env);
-        }
+            Change::Env
+        } else if paths.iter().any(|p| p.starts_with(public)) {
+            Change::Public
+        } else {
+            return;
+        };
+        let _ = changes.send(change);
     })
     .context("couldn't watch the app's files")?;
     // The app's folder itself only for its top-level files: watching it
@@ -162,7 +174,9 @@ fn watch_sources(
     watcher
         .watch(dir, RecursiveMode::NonRecursive)
         .with_context(|| format!("couldn't watch {}", dir.display()))?;
-    for source in source_dirs.iter().filter(|d| d.is_dir()) {
+    // A `public/` created after this starts is only watched from the next
+    // `cargo next dev`.
+    for source in source_dirs.iter().chain([&public]).filter(|d| d.is_dir()) {
         watcher
             .watch(source, RecursiveMode::Recursive)
             .with_context(|| format!("couldn't watch {}", source.display()))?;
@@ -292,11 +306,16 @@ impl Supervisor {
                     let Some(change) = change else {
                         bail!("the file watcher stopped");
                     };
-                    // A burst that touches a source as well rebuilds.
-                    if change == Change::Sources || self.settle().await? {
-                        self.rebuild().await?;
-                    } else {
-                        self.restart().await?;
+                    // A source change rebuilds, which settles the burst
+                    // itself; otherwise the burst's greatest change decides.
+                    let change = match change {
+                        Change::Sources => change,
+                        _ => self.settle(change).await?,
+                    };
+                    match change {
+                        Change::Sources => self.rebuild().await?,
+                        Change::Env => self.restart().await?,
+                        Change::Public => self.reload_public(),
                     }
                 }
                 status = server_exit(&mut self.server) => {
@@ -315,13 +334,26 @@ impl Supervisor {
         self.state.send_replace(State::Building);
         let start = Instant::now();
         let exe = loop {
-            self.settle().await?;
+            self.settle(Change::Sources).await?;
             println!("  ○ Compiling...");
             self.project.write_entry(Entry::HyperDev)?;
             let mut build = self.project.spawn_build(Entry::HyperDev, &self.entry)?;
-            let outcome = tokio::select! {
-                result = build.finish() => Some(result),
-                Some(_) = self.changes.recv() => None,
+            let outcome = {
+                let finish = build.finish();
+                tokio::pin!(finish);
+                loop {
+                    tokio::select! {
+                        result = &mut finish => break Some(result),
+                        change = self.changes.recv() => match change {
+                            Some(Change::Sources) => break None,
+                            // The server this build starts reads the `.env`
+                            // files and `public/` afresh, and its reload
+                            // covers both.
+                            Some(Change::Env | Change::Public) => {}
+                            None => bail!("the file watcher stopped"),
+                        },
+                    }
+                }
             };
             match outcome {
                 Some(Ok(exe)) => break exe,
@@ -391,15 +423,23 @@ impl Supervisor {
         }
     }
 
-    /// Waits until no change has arrived for [`DEBOUNCE`], and returns
-    /// whether a source file changed in that time.
-    async fn settle(&mut self) -> Result<bool> {
-        let mut sources = false;
+    /// Reloads open tabs after a `public/` change: the server reads the
+    /// folder on every request, so it needs no restart.
+    fn reload_public(&mut self) {
+        // No open tabs is fine.
+        let _ = self.reloads.send(());
+        println!("  ✓ Reloaded after a change in public/");
+    }
+
+    /// Waits until no change has arrived for [`DEBOUNCE`], and returns the
+    /// greatest of `first` and the changes that arrived in that time.
+    async fn settle(&mut self, first: Change) -> Result<Change> {
+        let mut greatest = first;
         loop {
             match tokio::time::timeout(DEBOUNCE, self.changes.recv()).await {
-                Ok(Some(change)) => sources |= change == Change::Sources,
+                Ok(Some(change)) => greatest = greatest.max(change),
                 Ok(None) => bail!("the file watcher stopped"),
-                Err(_) => return Ok(sources),
+                Err(_) => return Ok(greatest),
             }
         }
     }

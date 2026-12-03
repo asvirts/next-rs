@@ -85,11 +85,12 @@ impl<B> tower_service::Service<Request<B>> for AppService {
             platform: self.platform.clone(),
             mode: self.mode,
         });
+        let platform = self.platform.clone();
         let mode = self.mode;
         let method = req.method().clone();
         let uri = req.uri().clone();
         Box::pin(WithContext::new(ctx, async move {
-            Ok(router::handle(&app, mode, &method, &uri).await)
+            Ok(router::handle(&app, platform.files(), mode, &method, &uri).await)
         }))
     }
 }
