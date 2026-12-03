@@ -236,6 +236,12 @@ pub mod __rsx {
 
     use super::{AttrValue, Html, View};
 
+    /// Runs a control-flow operand: an `if` condition, a `for` iterator or a
+    /// `match` scrutinee.
+    pub fn eval<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
     /// Writes `{expr}`.
     pub fn view<V: View>(out: &mut Html, f: impl FnOnce() -> V) {
         f().render(out);

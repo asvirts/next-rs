@@ -8,6 +8,7 @@
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
+use syn::{BinOp, Expr};
 
 use super::{Element, Node, Nodes, VOID_ELEMENTS, Value};
 
@@ -76,11 +77,45 @@ impl Writer {
                 ));
             }
             Node::Element(el) => self.element(el),
+            Node::If { cond, then, els } => {
+                let cond = wrap_cond(cond);
+                let then = Writer::block(then);
+                let els = els.as_ref().map(|els| {
+                    let els = Writer::block(els);
+                    quote!(else { #els })
+                });
+                self.stmt(quote!(if #cond { #then } #els));
+            }
+            Node::For { pat, iter, body } => {
+                let iter = eval(iter);
+                let body = Writer::block(body);
+                self.stmt(quote!(for #pat in #iter { #body }));
+            }
+            Node::Match { expr, arms } => {
+                let expr = eval(expr);
+                let arms = arms.iter().map(|arm| {
+                    let pat = &arm.pat;
+                    let guard = arm.guard.as_ref().map(|(_, guard)| {
+                        let guard = eval(guard);
+                        quote!(if #guard)
+                    });
+                    let body = &arm.body;
+                    let span = body.span();
+                    quote_spanned!(span=> #pat #guard => ::next::view::__rsx::view(__out, || #body),)
+                });
+                self.stmt(quote!(match #expr { #(#arms)* }));
+            }
         }
     }
 
     fn element(&mut self, el: &Element) {
         let tag = &el.tag;
+        if let Some(key) = &el.key {
+            // The server never reads a key, but its expression still counts as
+            // a use of the values it names.
+            let span = key.span();
+            self.stmt(quote_spanned!(span=> let _ = || { let _ = &(#key); };));
+        }
         self.raw(&format!("<{tag}"));
         for attr in &el.attrs {
             let name = &attr.name;
@@ -133,6 +168,30 @@ impl Writer {
         if !VOID_ELEMENTS.contains(&tag.as_str()) {
             self.raw(&format!("</{tag}>"));
         }
+    }
+}
+
+/// An expression wrapped in a closure that runs once, here.
+fn eval(expr: &Expr) -> TokenStream {
+    let span = expr.span();
+    quote_spanned!(span=> ::next::view::__rsx::eval(|| #expr))
+}
+
+/// Wraps an `if` condition's operands, keeping `let` patterns and `&&`
+/// chains in place so `if let` and let chains still bind.
+fn wrap_cond(cond: &Expr) -> TokenStream {
+    match cond {
+        Expr::Let(l) => {
+            let pat = &l.pat;
+            let expr = eval(&l.expr);
+            quote!(let #pat = #expr)
+        }
+        Expr::Binary(b) if matches!(b.op, BinOp::And(_)) => {
+            let left = wrap_cond(&b.left);
+            let right = wrap_cond(&b.right);
+            quote!(#left && #right)
+        }
+        expr => eval(expr),
     }
 }
 

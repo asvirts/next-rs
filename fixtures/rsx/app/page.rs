@@ -11,6 +11,10 @@ pub fn page() -> impl View {
         posts: vec!["one", "two"],
     };
     let price = 2.5;
+    let todos = vec![(1, "Write tests"), (2, "Make them pass")];
+    let featured: Option<&str> = Some("rsx");
+    let missing: Option<&str> = None;
+    let remaining = todos.len();
     let hostile = r#"<b>"Tom" & 'Jerry'</b>"#;
     let trusted = "<em>trusted</em>";
     rsx! {
@@ -23,6 +27,36 @@ pub fn page() -> impl View {
             section { id: "format-strings",
                 p { id: "fields", title: "{user.name}'s posts", "{user.name} has {user.posts.len()} posts" }
                 p { id: "specs", "{price:.2} {{braces}} {user.posts:?}" }
+            }
+            section { id: "control-flow",
+                if todos.is_empty() {
+                    p { id: "empty", "Nothing to do" }
+                } else if todos.len() > 5 {
+                    p { id: "busy", "Busy" }
+                } else {
+                    p { id: "some", "Some to do" }
+                }
+                if remaining == 0 { p { id: "never", "never" } }
+                if let Some(name) = featured {
+                    p { id: "featured", "Featured: {name}" }
+                }
+                if let Some(name) = missing {
+                    p { id: "missing", {name} }
+                } else {
+                    p { id: "missing", "Nothing featured" }
+                }
+                ul { id: "todos",
+                    for (id, text) in todos {
+                        li { key: id, id: "todo-{id}", {text} }
+                    }
+                }
+                p { id: "remaining",
+                    match remaining {
+                        0 => rsx! { "All done" },
+                        1 => rsx! { "1 item left" },
+                        n => rsx! { "{n} items left" },
+                    }
+                }
             }
             section { id: "void",
                 br {}

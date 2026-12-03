@@ -47,3 +47,31 @@ async fn void_elements_have_no_closing_tag() {
         "{text}"
     );
 }
+
+#[next_test::test]
+async fn renders_inline_if_if_let_for_and_match() {
+    let res = next_test::app!().get("/").await;
+    let doc = res.html();
+
+    assert_eq!(doc.select("#control-flow #some").text(), "Some to do");
+    assert!(
+        doc.select("#empty, #busy, #never").is_empty(),
+        "{}",
+        res.text()
+    );
+    assert_eq!(doc.select("#featured").text(), "Featured: rsx");
+    assert_eq!(doc.select("#missing").text(), "Nothing featured");
+    assert_eq!(
+        doc.select("#todos > li").text(),
+        "Write testsMake them pass"
+    );
+    assert_eq!(doc.select("#todos > li#todo-2").text(), "Make them pass");
+    assert_eq!(doc.select("#remaining").text(), "2 items left");
+}
+
+#[next_test::test]
+async fn key_is_accepted_and_not_written() {
+    let res = next_test::app!().get("/").await;
+
+    assert!(!res.text().contains("key="), "{}", res.text());
+}

@@ -10,7 +10,7 @@
 use proc_macro2::{Span, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{Expr, Ident, Lit, LitStr, Token, braced};
+use syn::{Arm, Expr, Ident, Lit, LitStr, Pat, Token, braced};
 
 mod format;
 mod ssr;
@@ -35,6 +35,25 @@ enum Node {
     Format(Format),
     /// `{expr}`: any `View`. Dynamic: wrapped in a closure.
     Expr(Expr),
+    /// `if cond { .. } else { .. }`, including `if let` and `else if`, which
+    /// is an `else` holding one `If`.
+    If {
+        cond: Expr,
+        then: Vec<Node>,
+        els: Option<Vec<Node>>,
+    },
+    /// `for pat in iter { .. }`.
+    For {
+        pat: Pat,
+        iter: Expr,
+        body: Vec<Node>,
+    },
+    /// `match expr { pat => view, .. }`. Arm bodies are expressions that
+    /// produce a `View`, usually a nested `rsx!`.
+    Match {
+        expr: Expr,
+        arms: Vec<Arm>,
+    },
 }
 
 struct Element {
@@ -43,6 +62,9 @@ struct Element {
     attrs: Vec<Attr>,
     /// `dangerous_inner_html:`, which replaces the children.
     inner_html: Option<Value>,
+    /// `key:`, which ties a row of a `for` to its item. Accepted and unused on
+    /// the server; the hydrate walker will use it.
+    key: Option<Expr>,
     children: Vec<Node>,
 }
 
@@ -78,6 +100,28 @@ impl Parse for Nodes {
 
 impl Parse for Node {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(Token![if]) {
+            return parse_if(input);
+        }
+        if input.peek(Token![for]) {
+            input.parse::<Token![for]>()?;
+            let pat = Pat::parse_multi_with_leading_vert(input)?;
+            input.parse::<Token![in]>()?;
+            let iter = Expr::parse_without_eager_brace(input)?;
+            let body = parse_block(input)?;
+            return Ok(Node::For { pat, iter, body });
+        }
+        if input.peek(Token![match]) {
+            input.parse::<Token![match]>()?;
+            let expr = Expr::parse_without_eager_brace(input)?;
+            let content;
+            braced!(content in input);
+            let mut arms = Vec::new();
+            while !content.is_empty() {
+                arms.push(content.parse()?);
+            }
+            return Ok(Node::Match { expr, arms });
+        }
         if input.peek(LitStr) {
             let lit: LitStr = input.parse()?;
             return Ok(if is_format(&lit) {
@@ -117,6 +161,31 @@ impl Parse for Node {
     }
 }
 
+/// `if cond { .. }`, then any `else if` / `else`.
+fn parse_if(input: ParseStream) -> syn::Result<Node> {
+    input.parse::<Token![if]>()?;
+    let cond = Expr::parse_without_eager_brace(input)?;
+    let then = parse_block(input)?;
+    let els = if input.parse::<Option<Token![else]>>()?.is_some() {
+        if input.peek(Token![if]) {
+            Some(vec![parse_if(input)?])
+        } else {
+            Some(parse_block(input)?)
+        }
+    } else {
+        None
+    };
+    Ok(Node::If { cond, then, els })
+}
+
+/// `{ nodes }`.
+fn parse_block(input: ParseStream) -> syn::Result<Vec<Node>> {
+    let content;
+    braced!(content in input);
+    let Nodes(nodes) = content.parse()?;
+    Ok(nodes)
+}
+
 fn is_attr_start(input: ParseStream) -> bool {
     (input.peek(Ident::peek_any) || input.peek(LitStr))
         && input.peek2(Token![:])
@@ -127,6 +196,7 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
     let tag = name.unraw().to_string();
     let mut attrs = Vec::new();
     let mut inner_html = None;
+    let mut key = None;
     let mut children = Vec::new();
     while !input.is_empty() {
         if is_attr_start(input) {
@@ -143,6 +213,11 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
             };
             input.parse::<Token![:]>()?;
             check_islands_only(&attr_name, ident.as_deref(), span)?;
+            if ident.as_deref() == Some("key") {
+                key = Some(input.parse()?);
+                let _ = input.parse::<Option<Token![,]>>()?;
+                continue;
+            }
             let value = parse_value(input)?;
             if ident.as_deref() == Some("dangerous_inner_html") {
                 inner_html = Some(value);
@@ -175,6 +250,7 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
         tag,
         attrs,
         inner_html,
+        key,
         children,
     })
 }
