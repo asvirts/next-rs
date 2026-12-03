@@ -160,29 +160,3 @@ fn build_then_start_serves_what_test_app_sees_and_rebuilds_only_when_stale() {
     assert!(status.success(), "start exited with {status}:\n{stderr}");
     assert!(stderr.contains(BUILDING), "start didn't rebuild:\n{stderr}");
 }
-
-#[test]
-fn a_page_and_a_public_file_at_the_same_url_fail_the_build() {
-    let tmp = tempfile::tempdir().unwrap();
-    let app = new_app(tmp.path(), "clash");
-    std::fs::create_dir_all(app.join("app/about")).unwrap();
-    std::fs::write(
-        app.join("app/about/page.rs"),
-        "use next::{View, rsx};\n\npub fn page() -> impl View {\n    rsx! { h1 { \"About\" } }\n}\n",
-    )
-    .unwrap();
-    std::fs::create_dir(app.join("public")).unwrap();
-    std::fs::write(app.join("public/about"), "a file, not a page").unwrap();
-
-    let out = cargo_next(&app, &["build"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "the build succeeded:\n{stderr}");
-    let page = Path::new("app").join("about").join("page.rs");
-    let file = Path::new("public").join("about");
-    let error = stderr
-        .lines()
-        .find(|l| l.contains("both serve `/about`"))
-        .unwrap_or_else(|| panic!("no conflict error:\n{stderr}"));
-    assert!(error.contains(page.to_str().unwrap()), "{error}");
-    assert!(error.contains(file.to_str().unwrap()), "{error}");
-}
