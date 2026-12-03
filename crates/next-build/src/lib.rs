@@ -91,6 +91,32 @@ mod tests {
     }
 
     #[test]
+    fn sibling_catch_alls_must_agree() {
+        let dir = app(&["layout.rs", "docs/[...a]/page.rs", "docs/[...b]/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("`[...a]` and `[...b]`"), "{err}");
+
+        let dir = app(&["layout.rs", "(x)/[...a]/page.rs", "(y)/[[...b]]/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("an optional catch-all (`[[...b]]`)"), "{err}");
+    }
+
+    #[test]
+    fn sibling_dynamic_folders_that_agree_are_fine() {
+        let dir = app(&[
+            "layout.rs",
+            "[id]/page.rs",
+            "[id]/edit/page.rs",
+            "(admin)/[id]/settings/page.rs",
+            "[id]/[...rest]/page.rs",
+            "[[...all]]/page.rs",
+            "[[...all]]/_lib/page.rs",
+        ]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
     fn a_page_below_a_catch_all_is_an_error() {
         let dir = app(&["layout.rs", "[...rest]/edit/page.rs"]);
         let err = generate(&dir.path().join("app")).unwrap_err();
