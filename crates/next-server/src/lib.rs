@@ -25,7 +25,7 @@ pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
 pub use context::{NoRequestContext, env, platform, with_platform};
 pub use manifest::Manifest;
-pub use outcome::NotFound;
+pub use outcome::{NotFound, Redirect};
 pub use route::{Href, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};

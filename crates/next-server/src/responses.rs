@@ -4,7 +4,7 @@
 use http::{Response, StatusCode, header};
 use next_view::Html;
 
-use crate::Body;
+use crate::{Body, Redirect};
 
 /// The methods a page answers.
 pub(crate) const PAGE_METHODS: &str = "GET, HEAD";
@@ -65,11 +65,27 @@ pub(crate) fn server_error_with_digest(digest: &str) -> Html {
 
 /// A 308 to `location`, which must be a path on this site.
 pub(crate) fn permanent_redirect(location: &str) -> Response<Body> {
+    redirect(StatusCode::PERMANENT_REDIRECT, location)
+}
+
+/// The response for a [`Redirect`] a page returned: a 307, or a 308 when
+/// it's permanent, to its encoded URL.
+pub(crate) fn redirect_to(target: &Redirect) -> Response<Body> {
+    let status = if target.is_permanent() {
+        StatusCode::PERMANENT_REDIRECT
+    } else {
+        StatusCode::TEMPORARY_REDIRECT
+    };
+    redirect(status, &target.location().to_string())
+}
+
+/// A redirect to `location`, which must be a URL on this site.
+fn redirect(status: StatusCode, location: &str) -> Response<Body> {
     Response::builder()
-        .status(StatusCode::PERMANENT_REDIRECT)
+        .status(status)
         .header(header::LOCATION, location)
         .body(Body::empty())
-        .expect("a location built from a valid URI is a valid header")
+        .expect("a location built from a valid URI or an Href is a valid header")
 }
 
 /// A 405 for a method a page doesn't answer.

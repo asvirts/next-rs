@@ -1,7 +1,7 @@
 //! The blog's posts, and a helper that fails with NotFound for a slug
 //! that has none.
 
-use next::{NotFound, View, component, rsx};
+use next::{NotFound, Redirect, View, component, rsx};
 
 /// The posts there are, by slug.
 const POSTS: &[(&str, &str)] = &[("hello", "Hello, world")];
@@ -21,4 +21,10 @@ pub fn find_post(slug: &str) -> Result<&'static str, NotFound> {
 pub fn PostCard(slug: &'static str) -> next::Result<impl View> {
     let title = find_post(slug)?;
     Ok(rsx! { article { {title} } })
+}
+
+/// Sends every visitor to the home page, as no one is ever signed in.
+#[component]
+pub fn RequireLogin() -> next::Result<()> {
+    Err(Redirect::to(crate::Route::Home).into())
 }

@@ -2,9 +2,9 @@
 //! routing, the methods a page answers, and the built-in 404 and 500.
 
 use http::{Method, Response, StatusCode, Uri};
-use next_view::{AnyView, Html, View as _};
+use next_view::{AnyView, Error, Html, View as _};
 
-use crate::{App, Body, Files, Mode, NotFound, failure, public, responses};
+use crate::{App, Body, Files, Mode, NotFound, Redirect, failure, public, responses};
 
 /// The script `cargo next dev` serves, which reloads the page when the app is
 /// rebuilt. Only documents from the dev entry load it.
@@ -79,16 +79,15 @@ fn render(page: Page, mode: Mode) -> Response<Body> {
     let mut out = Html::new();
     out.raw("<!DOCTYPE html>");
     (page.render)().render(&mut out);
-    // A page, layout or component that returned `Err` decides the whole
-    // response: NotFound is the built-in 404, and any other error a failure.
     let status = match out.take_failure() {
         None => StatusCode::OK,
-        Some(error) => match error.downcast::<NotFound>() {
-            Ok(NotFound) => {
+        Some(error) => match outcome(error) {
+            Outcome::Redirect(target) => return responses::redirect_to(&target),
+            Outcome::NotFound => {
                 out = responses::not_found_document();
                 StatusCode::NOT_FOUND
             }
-            Err(error) => {
+            Outcome::Failure(error) => {
                 out = failure::server_error(&error, mode);
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -99,6 +98,27 @@ fn render(page: Page, mode: Mode) -> Response<Body> {
         out.insert_at_body_end(DEV_SCRIPT);
     }
     responses::document(status, out.into_string())
+}
+
+/// What the error a page, layout or component returned means for the whole
+/// response.
+enum Outcome {
+    Redirect(Redirect),
+    NotFound,
+    Failure(Error),
+}
+
+/// Pulls NotFound and Redirect out of `error` before it's treated as a
+/// failure (ADR-0006).
+fn outcome(error: Error) -> Outcome {
+    let error = match error.downcast::<Redirect>() {
+        Ok(target) => return Outcome::Redirect(target),
+        Err(error) => error,
+    };
+    match error.downcast::<NotFound>() {
+        Ok(NotFound) => Outcome::NotFound,
+        Err(error) => Outcome::Failure(error),
+    }
 }
 
 /// Where a path that ends in `/` redirects to: the same path and query

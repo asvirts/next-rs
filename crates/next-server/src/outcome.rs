@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use crate::Href;
+
 /// The page doesn't exist: the framework answers with its built-in 404, the
 /// same document an unmatched URL gets.
 ///
@@ -27,3 +29,68 @@ impl fmt::Display for NotFound {
 }
 
 impl std::error::Error for NotFound {}
+
+/// Send the visitor to another page instead: the framework answers with a
+/// 307 (or a 308 when permanent) whose `Location` is the target's encoded
+/// URL.
+///
+/// It targets a `Route` or an [`Href`], never a raw path, so a redirect to a
+/// page that doesn't exist is a compile error. Like [`NotFound`], it converts
+/// into [`next::Error`](next_view::Error), so a page, layout or any component
+/// returns it as its `Err`, directly or through `?` from a helper.
+/// [`Redirect::to`] is Next's `redirect()`, [`Redirect::permanent`] its
+/// `permanentRedirect()`:
+///
+/// ```ignore
+/// pub fn page() -> next::Result<()> {
+///     Err(Redirect::permanent(Route::Blog).into())
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Redirect {
+    location: Href,
+    permanent: bool,
+}
+
+impl Redirect {
+    /// A temporary redirect (307) to `target`: a `Route`, or an [`Href`]
+    /// from a Route's `.query(..)` or `.hash(..)`.
+    pub fn to(target: impl Into<Href>) -> Self {
+        Self {
+            location: target.into(),
+            permanent: false,
+        }
+    }
+
+    /// A permanent redirect (308) to `target`, which browsers and search
+    /// engines remember.
+    pub fn permanent(target: impl Into<Href>) -> Self {
+        Self {
+            location: target.into(),
+            permanent: true,
+        }
+    }
+
+    /// Where it sends the visitor.
+    pub fn location(&self) -> &Href {
+        &self.location
+    }
+
+    /// Whether it's permanent (308) rather than temporary (307).
+    pub fn is_permanent(&self) -> bool {
+        self.permanent
+    }
+}
+
+impl fmt::Display for Redirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = if self.permanent {
+            "permanent"
+        } else {
+            "temporary"
+        };
+        write!(f, "{kind} redirect to {}", self.location)
+    }
+}
+
+impl std::error::Error for Redirect {}
