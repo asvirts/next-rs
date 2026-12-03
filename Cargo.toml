@@ -20,6 +20,7 @@ next-view = { path = "crates/next-view", version = "=0.0.1" }
 anyhow = "1"
 bytes = "1"
 clap = { version = "4.6", features = ["derive"] }
+dotenvy = "0.15.7"
 ego-tree = "0.10"
 http = "1.4"
 http-body = "1.1"
