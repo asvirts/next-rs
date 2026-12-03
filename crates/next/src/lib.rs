@@ -20,7 +20,7 @@ mod link;
 
 pub use link::Link;
 pub use next_macros::{component, rsx};
-pub use next_server::{App, AppService, Href, Mode, NoRequestContext, Platform, platform};
+pub use next_server::{App, AppService, Href, Mode, NoRequestContext, Platform, env, platform};
 pub use next_view::{AnyView, Children, View};
 
 /// The HTML writer and view types that `rsx!` expands to.
