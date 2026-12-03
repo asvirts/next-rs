@@ -19,11 +19,6 @@
 //! `std::error::Error`. An `Err` renders the framework's 500: the full error
 //! in dev and tests, and in production only a digest, with the full error
 //! logged next to it.
-//!
-//! [`NotFound`] and [`Redirect`] convert into [`Error`] too, and aren't
-//! failures: returning `Err(NotFound.into())`, or `?` on a helper's
-//! `Result<_, NotFound>`, gives the framework's 404, and a [`Redirect`] to a
-//! `Route` gives a 307 (or a 308 when permanent).
 
 #![warn(missing_docs)]
 

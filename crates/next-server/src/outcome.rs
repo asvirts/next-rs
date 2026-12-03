@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use next_view::Error;
+
 use crate::Href;
 
 /// The page doesn't exist: the framework answers with its built-in 404, the
@@ -94,3 +96,24 @@ impl fmt::Display for Redirect {
 }
 
 impl std::error::Error for Redirect {}
+
+/// What the error a page, layout or component returned means for the whole
+/// response.
+pub(crate) enum Outcome {
+    Redirect(Redirect),
+    NotFound,
+    Failure(Error),
+}
+
+/// Pulls NotFound and Redirect out of `error` before it's treated as a
+/// failure.
+pub(crate) fn of(error: Error) -> Outcome {
+    let error = match error.downcast::<Redirect>() {
+        Ok(target) => return Outcome::Redirect(target),
+        Err(error) => error,
+    };
+    match error.downcast::<NotFound>() {
+        Ok(NotFound) => Outcome::NotFound,
+        Err(error) => Outcome::Failure(error),
+    }
+}
