@@ -1,5 +1,7 @@
-//! What the generated `Route` enum builds on: request targets and path
-//! decoding.
+//! What the generated `Route` enum builds on: request targets, path
+//! encoding and decoding, and [`Href`].
+
+use std::fmt::{self, Display, Write as _};
 
 /// Something a request can be sent to: a path such as `"/about"`, or a
 /// value of the app's generated `Route` enum.
@@ -23,6 +25,134 @@ impl IntoPath for String {
 impl IntoPath for &String {
     fn into_path(self) -> String {
         self.clone()
+    }
+}
+
+/// A Route with a query string or a fragment, such as `/search?q=rust#top`.
+///
+/// Only a `Route` builds one, with `.query(..)` or `.hash(..)`, so an `Href`
+/// always points at a page that exists. `Display` gives the encoded URL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Href {
+    path: String,
+    query: String,
+    hash: Option<String>,
+}
+
+impl Href {
+    /// Adds `pairs` to the query string, in order, after any it already has.
+    /// Keys and values are encoded as a form would encode them, as Next's
+    /// `query` object is.
+    pub fn query<K: Display, V: Display>(
+        mut self,
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        for (key, value) in pairs {
+            if !self.query.is_empty() {
+                self.query.push('&');
+            }
+            form_encode(&mut self.query, &key.to_string());
+            self.query.push('=');
+            form_encode(&mut self.query, &value.to_string());
+        }
+        self
+    }
+
+    /// Sets the fragment, replacing any it already has. A leading `#` is
+    /// optional, and an empty fragment removes it.
+    pub fn hash(mut self, fragment: impl AsRef<str>) -> Self {
+        let fragment = fragment.as_ref();
+        let fragment = fragment.strip_prefix('#').unwrap_or(fragment);
+        self.hash = (!fragment.is_empty()).then(|| {
+            let mut encoded = String::new();
+            encode(&mut encoded, fragment, b"/?");
+            encoded
+        });
+        self
+    }
+}
+
+impl Display for Href {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.path)?;
+        if !self.query.is_empty() {
+            f.write_char('?')?;
+            f.write_str(&self.query)?;
+        }
+        if let Some(hash) = &self.hash {
+            f.write_char('#')?;
+            f.write_str(hash)?;
+        }
+        Ok(())
+    }
+}
+
+impl IntoPath for Href {
+    fn into_path(self) -> String {
+        self.to_string()
+    }
+}
+
+impl IntoPath for &Href {
+    fn into_path(self) -> String {
+        self.to_string()
+    }
+}
+
+/// The [`Href`] for a Route, which the generated `.query(..)` and `.hash(..)`
+/// start from.
+pub fn href(route: &impl Display) -> Href {
+    Href {
+        path: route.to_string(),
+        query: String::new(),
+        hash: None,
+    }
+}
+
+/// Writes the encoded path of a page whose URL segments are `segments`, as
+/// the generated `Route`'s `Display` does: `/` and then each segment,
+/// percent-encoded, with `/` between them.
+pub fn write_path<'a>(
+    f: &mut fmt::Formatter<'_>,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> fmt::Result {
+    let mut path = String::new();
+    for segment in segments {
+        path.push('/');
+        encode(&mut path, segment, b"");
+    }
+    if path.is_empty() {
+        path.push('/');
+    }
+    f.write_str(&path)
+}
+
+/// Percent-encodes every byte of `s` that isn't an RFC 3986 `pchar` (less
+/// `%`) or in `also`.
+fn encode(out: &mut String, s: &str, also: &[u8]) {
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || b"-._~!$&'()*+,;=:@".contains(&byte)
+            || also.contains(&byte)
+        {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+}
+
+/// Encodes `s` as `application/x-www-form-urlencoded` does, as the browser's
+/// `URLSearchParams` writes a query string.
+fn form_encode(out: &mut String, s: &str) {
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || b"*-._".contains(&byte) {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push('+');
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
     }
 }
 
@@ -69,7 +199,26 @@ fn percent_decode(segment: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::segments;
+    use super::{segments, write_path};
+
+    struct Path(&'static [&'static str]);
+
+    impl std::fmt::Display for Path {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write_path(f, self.0.iter().copied())
+        }
+    }
+
+    #[test]
+    fn writes_encoded_paths() {
+        assert_eq!(Path(&[]).to_string(), "/");
+        assert_eq!(
+            Path(&["docs", "getting-started"]).to_string(),
+            "/docs/getting-started"
+        );
+        assert_eq!(Path(&["café"]).to_string(), "/caf%C3%A9");
+        assert_eq!(Path(&["a b%/?#"]).to_string(), "/a%20b%25%2F%3F%23");
+    }
 
     #[test]
     fn splits_and_decodes_segments() {

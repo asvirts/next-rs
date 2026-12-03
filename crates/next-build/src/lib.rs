@@ -73,6 +73,30 @@ pub fn generate(app_dir: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn app(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            let path = dir.path().join("app").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_repeated_param_name_is_an_error() {
+        let dir = app(&["layout.rs", "[id]/x/[id]/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("repeats the param `id`"), "{err}");
+    }
+
+    #[test]
+    fn a_page_below_a_catch_all_is_an_error() {
+        let dir = app(&["layout.rs", "[...rest]/edit/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("below a catch-all Segment"), "{err}");
+    }
+
     #[test]
     fn missing_root_layout_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
