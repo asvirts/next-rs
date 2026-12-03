@@ -6,6 +6,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result};
 
 use crate::build;
+use crate::env::{self, Mode};
 use crate::project::Project;
 
 pub fn run(port: u16) -> Result<()> {
@@ -24,6 +25,7 @@ pub fn run(port: u16) -> Result<()> {
     let mut command = Command::new(&server);
     command
         .args(["--port", &port.to_string()])
+        .envs(env::load(&project.dir, Mode::Production)?.vars)
         .current_dir(&project.dir);
     exec(command).with_context(|| format!("couldn't start {}", server.display()))
 }
