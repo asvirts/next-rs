@@ -4,6 +4,8 @@
 //! The proxy owns the port the browser talks to, so the child can be rebuilt
 //! and restarted behind it while requests wait. Open tabs load a small dev
 //! script that listens for reload events on an SSE stream the proxy serves.
+//! The child reads `public/` on every request, so a change there only
+//! reloads the tabs.
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -77,7 +79,7 @@ async fn serve(
     entry: PathBuf,
     exe: &Path,
     port: u16,
-    changes: mpsc::UnboundedReceiver<()>,
+    changes: mpsc::UnboundedReceiver<Change>,
 ) -> Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
@@ -115,29 +117,46 @@ async fn serve(
     }
 }
 
-/// Watches the files the Server build reads: the app's sources, its build.rs
-/// and its Cargo.toml. Sends `()` on every change.
+/// A change to a file `cargo next dev` watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// A file the Server build reads: the server must be rebuilt.
+    Source,
+    /// A file under `public/`, which the server reads on every request: open
+    /// tabs only need a reload.
+    Public,
+}
+
+/// Watches the files the Server build reads (the app's sources, its build.rs
+/// and its Cargo.toml) and the app's `public/` folder. Sends a [`Change`] for
+/// every change.
 fn watch_sources(
     project: &Project,
-    changes: mpsc::UnboundedSender<()>,
+    changes: mpsc::UnboundedSender<Change>,
 ) -> Result<RecommendedWatcher> {
     let dir = &project.dir;
+    let public = dir.join("public");
     let source_dirs = [dir.join("src"), dir.join("app")];
     let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
-    let watched = (source_dirs.clone(), files);
+    let watched = (source_dirs.clone(), files, public.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let Ok(event) = event else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let (dirs, files) = &watched;
-        let relevant = event
+        let (dirs, files, public) = &watched;
+        let source = event
             .paths
             .iter()
             .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)));
-        if relevant {
-            let _ = changes.send(());
-        }
+        let change = if source {
+            Change::Source
+        } else if event.paths.iter().any(|p| p.starts_with(public)) {
+            Change::Public
+        } else {
+            return;
+        };
+        let _ = changes.send(change);
     })
     .context("couldn't watch the app's files")?;
     // The app's folder itself only for its top-level files: watching it
@@ -145,7 +164,9 @@ fn watch_sources(
     watcher
         .watch(dir, RecursiveMode::NonRecursive)
         .with_context(|| format!("couldn't watch {}", dir.display()))?;
-    for source in source_dirs.iter().filter(|d| d.is_dir()) {
+    // A `public/` created after this starts is only watched from the next
+    // `cargo next dev`.
+    for source in source_dirs.iter().chain([&public]).filter(|d| d.is_dir()) {
         watcher
             .watch(source, RecursiveMode::Recursive)
             .with_context(|| format!("couldn't watch {}", source.display()))?;
@@ -258,7 +279,7 @@ struct Supervisor {
     project: Project,
     entry: PathBuf,
     server: Option<Server>,
-    changes: mpsc::UnboundedReceiver<()>,
+    changes: mpsc::UnboundedReceiver<Change>,
     state: watch::Sender<State>,
     reloads: broadcast::Sender<()>,
 }
@@ -267,12 +288,11 @@ impl Supervisor {
     async fn run(mut self) -> Result<()> {
         loop {
             tokio::select! {
-                change = self.changes.recv() => {
-                    if change.is_none() {
-                        bail!("the file watcher stopped");
-                    }
-                    self.rebuild().await?;
-                }
+                change = self.changes.recv() => match change {
+                    Some(Change::Source) => self.rebuild().await?,
+                    Some(Change::Public) => self.reload_public().await?,
+                    None => bail!("the file watcher stopped"),
+                },
                 status = server_exit(&mut self.server) => {
                     self.server = None;
                     let message = format!("the dev server exited ({status})");
@@ -293,9 +313,20 @@ impl Supervisor {
             println!("  ○ Compiling...");
             self.project.write_entry(Entry::HyperDev)?;
             let mut build = self.project.spawn_build(Entry::HyperDev, &self.entry)?;
-            let outcome = tokio::select! {
-                result = build.finish() => Some(result),
-                Some(()) = self.changes.recv() => None,
+            let outcome = {
+                let finish = build.finish();
+                tokio::pin!(finish);
+                loop {
+                    tokio::select! {
+                        result = &mut finish => break Some(result),
+                        change = self.changes.recv() => match change {
+                            Some(Change::Source) => break None,
+                            // The reload after the build covers it.
+                            Some(Change::Public) => {}
+                            None => bail!("the file watcher stopped"),
+                        },
+                    }
+                }
             };
             match outcome {
                 Some(Ok(exe)) => break exe,
@@ -334,11 +365,29 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Reloads open tabs after a `public/` change, once no change has arrived
+    /// for [`DEBOUNCE`]. A source change in the meantime rebuilds instead,
+    /// which reloads them too.
+    async fn reload_public(&mut self) -> Result<()> {
+        loop {
+            match tokio::time::timeout(DEBOUNCE, self.changes.recv()).await {
+                Ok(Some(Change::Public)) => continue,
+                Ok(Some(Change::Source)) => return self.rebuild().await,
+                Ok(None) => bail!("the file watcher stopped"),
+                Err(_) => break,
+            }
+        }
+        // No open tabs is fine.
+        let _ = self.reloads.send(());
+        println!("  ✓ Reloaded after a change in public/");
+        Ok(())
+    }
+
     /// Waits until no change has arrived for [`DEBOUNCE`].
     async fn settle(&mut self) -> Result<()> {
         loop {
             match tokio::time::timeout(DEBOUNCE, self.changes.recv()).await {
-                Ok(Some(())) => continue,
+                Ok(Some(_)) => continue,
                 Ok(None) => bail!("the file watcher stopped"),
                 Err(_) => return Ok(()),
             }
