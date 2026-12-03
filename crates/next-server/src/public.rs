@@ -1,6 +1,8 @@
 //! Serving the app's `public/` files: Next's filesystem step, which runs
 //! before page routing.
 
+use std::path::{Path, PathBuf};
+
 use http::{Response, StatusCode, header};
 
 use crate::route::segments;
@@ -35,10 +37,28 @@ pub(crate) fn file_path(path: &str) -> Option<String> {
     if segments.is_empty() {
         return None;
     }
-    let safe = segments
-        .iter()
-        .all(|s| s != "." && s != ".." && !s.contains(['/', '\\', '\0']));
+    let safe = segments.iter().all(|s| is_safe_segment(s));
     safe.then(|| format!("/{}", segments.join("/")))
+}
+
+/// Whether a decoded path segment names something inside its folder: not
+/// empty, `.` or `..`, and holding no slash, backslash or NUL.
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['/', '\\', '\0'])
+}
+
+/// The file a [`Files`] Capability that reads the folder `dir` serves at
+/// `path`, a decoded path such as `/docs/read me.txt`. `None` for a path
+/// that could leave the folder. The core only asks for safe paths, but a
+/// Capability that reads a disk checks again rather than rely on it.
+///
+/// Adapters share this lookup and do their own reading, sync or async.
+pub fn file_in_folder(dir: &Path, path: &str) -> Option<PathBuf> {
+    let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
+    segments
+        .iter()
+        .all(|s| is_safe_segment(s))
+        .then(|| segments.iter().fold(dir.to_owned(), |file, s| file.join(s)))
 }
 
 /// The content type for a file, from its extension. Text types are UTF-8.
@@ -113,6 +133,27 @@ mod tests {
             "//x",
         ] {
             assert_eq!(file_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn files_in_a_folder_never_climb_out() {
+        let dir = Path::new("public");
+        assert_eq!(
+            file_in_folder(dir, "/docs/read me.txt"),
+            Some(dir.join("docs").join("read me.txt"))
+        );
+        for path in [
+            "",
+            "/",
+            "robots.txt",
+            "/../x",
+            "/a/./b",
+            "//x",
+            "/a\\b",
+            "/a\0b",
+        ] {
+            assert_eq!(file_in_folder(dir, path), None, "{path:?}");
         }
     }
 

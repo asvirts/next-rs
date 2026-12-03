@@ -37,7 +37,7 @@ pub use next_macros::test;
 /// `app!(builder)` runs it on the Platform a [`TestAppBuilder`] describes
 /// instead: `next_test::app!(TestApp::builder().clock(my_clock))`.
 pub use next_macros::test_app as app;
-pub use platform::{PublicFiles, TestClock, TestEnv, test_platform};
+pub use platform::{FolderFiles, TestClock, TestEnv, test_platform};
 
 /// An app running on a Test Platform. Requests go straight through its
 /// Service.
@@ -207,7 +207,7 @@ pub mod __private {
 
     use next_server::App;
 
-    use crate::{PublicFiles, TestApp, TestAppBuilder};
+    use crate::{FolderFiles, TestApp, TestAppBuilder};
 
     /// What `next_test::app!(..)` expands to: `app` on `builder`'s Platform,
     /// serving the `public/` folder of the crate in `manifest_dir` unless the
@@ -216,7 +216,7 @@ pub mod __private {
         let builder = if builder.files_swapped {
             builder
         } else {
-            builder.files(PublicFiles::new(
+            builder.files(FolderFiles::new(
                 std::path::Path::new(manifest_dir).join("public"),
             ))
         };

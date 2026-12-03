@@ -14,7 +14,7 @@ use bytes::Bytes;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
-use next_server::{App, AppService, BoxFuture, Clock, Env, Files, Platform};
+use next_server::{App, AppService, BoxFuture, Clock, Env, Files, Platform, file_in_folder};
 use tokio::net::TcpListener;
 
 pub use next_server::{Manifest, Mode};
@@ -44,8 +44,8 @@ impl Env for ProcessEnv {
     }
 }
 
-/// Files read from a folder on disk on every request, so an edit shows up
-/// without a restart.
+/// Files read from a folder on disk on every request, with tokio's async
+/// file reads, so an edit shows up without a restart.
 #[derive(Debug, Clone)]
 pub struct FolderFiles {
     dir: PathBuf,
@@ -75,9 +75,8 @@ impl FolderFiles {
 
 impl Files for FolderFiles {
     fn get(&self, path: &str) -> BoxFuture<'_, Option<Bytes>> {
-        // The server core hands over only paths that stay inside the folder.
-        let file = self.dir.join(path.trim_start_matches('/'));
-        Box::pin(async move { tokio::fs::read(file).await.ok().map(Bytes::from) })
+        let file = file_in_folder(&self.dir, path);
+        Box::pin(async move { tokio::fs::read(file?).await.ok().map(Bytes::from) })
     }
 }
 
