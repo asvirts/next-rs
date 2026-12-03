@@ -1,0 +1,75 @@
+//! The request pipeline: the trailing-slash redirect, page routing, the
+//! methods a page answers, and the built-in 404.
+
+use http::{Method, Response, StatusCode, Uri};
+use next_view::{AnyView, Html, View as _};
+
+use crate::{App, Body, responses};
+
+/// A page the router matched, not yet rendered. The generated
+/// `__next_app()` builds one from a `Route`, with the page's layouts.
+pub struct Page {
+    render: Box<dyn FnOnce() -> AnyView + Send>,
+}
+
+impl Page {
+    /// A page that `render` renders inside its layouts.
+    pub fn new(render: impl FnOnce() -> AnyView + Send + 'static) -> Self {
+        Self {
+            render: Box::new(render),
+        }
+    }
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+
+/// Answers one request, in Next's order: the trailing-slash 308, then the
+/// pages, then the built-in 404. `public/` files and middleware slot in
+/// before the pages later.
+pub(crate) fn handle(app: &App, method: &Method, uri: &Uri) -> Response<Body> {
+    if let Some(location) = without_trailing_slash(uri) {
+        return responses::permanent_redirect(&location);
+    }
+    let Some(page) = app.find(uri.path()) else {
+        return responses::not_found();
+    };
+    // Server actions will claim POST to the page's URL later (ADR-0007).
+    if method != Method::GET && method != Method::HEAD {
+        return responses::method_not_allowed();
+    }
+    let mut res = render(page);
+    if method == Method::HEAD {
+        *res.body_mut() = Body::empty();
+    }
+    res
+}
+
+fn render(page: Page) -> Response<Body> {
+    let mut out = Html::new();
+    out.raw("<!DOCTYPE html>");
+    (page.render)().render(&mut out);
+    responses::document(StatusCode::OK, out.into_string())
+}
+
+/// Where a path that ends in `/` redirects to: the same path and query
+/// without the trailing slashes. `None` for `/` and for paths without one.
+fn without_trailing_slash(uri: &Uri) -> Option<String> {
+    let path = uri.path();
+    if path == "/" || !path.ends_with('/') {
+        return None;
+    }
+    // Collapse leading slashes (and backslashes, which browsers read as
+    // slashes) so `//evil.example/` can't become a protocol-relative
+    // redirect to another host.
+    let trimmed = path.trim_end_matches('/').trim_start_matches(['/', '\\']);
+    let mut location = format!("/{trimmed}");
+    if let Some(query) = uri.query() {
+        location.push('?');
+        location.push_str(query);
+    }
+    Some(location)
+}
