@@ -8,6 +8,10 @@
 
 use std::fmt::Write as _;
 
+mod error;
+
+pub use error::{Error, Result};
+
 /// The buffer a page is rendered into.
 ///
 /// `rsx!` writes trusted markup with [`Html::raw`] and every dynamic value
@@ -24,6 +28,8 @@ pub struct Html {
     head_end: Option<usize>,
     /// Where the last `</body>` written as markup starts.
     body_end: Option<usize>,
+    /// The first error a view failed with, if any did.
+    failure: Option<Error>,
 }
 
 impl Html {
@@ -83,6 +89,19 @@ impl Html {
         escape_into(&mut self.buf, value, true);
     }
 
+    /// Records that a view failed with `error`. The render goes on, but the
+    /// framework answers with an error page instead of this markup. Only the
+    /// first failure, in document order, is kept.
+    pub fn fail(&mut self, error: Error) {
+        self.failure.get_or_insert(error);
+    }
+
+    /// The first error a view failed with, which the framework renders
+    /// instead of the page.
+    pub fn take_failure(&mut self) -> Option<Error> {
+        self.failure.take()
+    }
+
     /// The markup written so far.
     pub fn as_str(&self) -> &str {
         &self.buf
@@ -115,7 +134,7 @@ fn escape_into(out: &mut String, s: &str, attr: bool) {
 /// Something that renders to HTML on the server.
 ///
 /// Every `rsx!` block is a `View`, and so are strings and numbers (as escaped
-/// text), `()`, `Option<V>` and [`AnyView`].
+/// text), `()`, `Option<V>`, `next::Result<V>` and [`AnyView`].
 pub trait View {
     /// Writes this view's markup into `out`.
     fn render(self, out: &mut Html);
@@ -165,6 +184,18 @@ impl<V: View> View for Option<V> {
     fn render(self, out: &mut Html) {
         if let Some(v) = self {
             v.render(out);
+        }
+    }
+}
+
+/// A fallible view, which is what a page, layout or component returning
+/// `next::Result<impl View>` gives. An `Err` fails the render
+/// ([`Html::fail`]) and writes nothing.
+impl<V: View> View for Result<V> {
+    fn render(self, out: &mut Html) {
+        match self {
+            Ok(view) => view.render(out),
+            Err(error) => out.fail(error),
         }
     }
 }

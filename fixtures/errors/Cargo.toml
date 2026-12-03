@@ -1,0 +1,15 @@
+[package]
+name = "fixture-errors"
+description = "A fixture app: pages, components and layouts that return `next::Result` and fail."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true
