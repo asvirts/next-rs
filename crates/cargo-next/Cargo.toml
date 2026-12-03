@@ -9,6 +9,7 @@ repository.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 clap.workspace = true
+dotenvy.workspace = true
 http.workspace = true
 http-body-util = { workspace = true, features = ["channel"] }
 hyper = { workspace = true, features = ["http1", "server", "client"] }

@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 bytes.workspace = true
+dotenvy.workspace = true
 ego-tree.workspace = true
 http.workspace = true
 http-body-util.workspace = true

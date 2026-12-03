@@ -2,7 +2,9 @@
 //! the app's port to it, and rebuild and restart it as the app's files change.
 //!
 //! The proxy owns the port the browser talks to, so the child can be rebuilt
-//! and restarted behind it while requests wait. Open tabs load a small dev
+//! and restarted behind it while requests wait. The child runs with the
+//! app's development `.env` files loaded, and a change to one of them
+//! restarts it without a rebuild. Open tabs load a small dev
 //! script that listens for reload events on an SSE stream the proxy serves.
 
 use std::collections::VecDeque;
@@ -32,6 +34,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::env::{self, Mode};
 use crate::overlay::{Crash, Overlay};
 use crate::project::{Entry, Project};
 
@@ -89,7 +92,7 @@ async fn serve(
     entry: PathBuf,
     exe: &Path,
     port: u16,
-    changes: mpsc::UnboundedReceiver<()>,
+    changes: mpsc::UnboundedReceiver<Change>,
 ) -> Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
@@ -115,6 +118,7 @@ async fn serve(
     let supervisor = Supervisor {
         project,
         entry,
+        exe: Some(exe.to_owned()),
         server: Some(server),
         changes,
         state: state_tx,
@@ -127,28 +131,41 @@ async fn serve(
     }
 }
 
-/// Watches the files the Server build reads: the app's sources, its build.rs
-/// and its Cargo.toml. Sends `()` on every change.
+/// A change to a file `cargo next dev` watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// A file the Server build reads: the server must be rebuilt.
+    Sources,
+    /// A development `.env` file: the server must be restarted.
+    Env,
+}
+
+/// Watches the files the Server build reads (the app's sources, its build.rs
+/// and its Cargo.toml) and its development `.env` files, and sends each
+/// change.
 fn watch_sources(
     project: &Project,
-    changes: mpsc::UnboundedSender<()>,
+    changes: mpsc::UnboundedSender<Change>,
 ) -> Result<RecommendedWatcher> {
     let dir = &project.dir;
     let source_dirs = [dir.join("src"), dir.join("app")];
     let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
-    let watched = (source_dirs.clone(), files);
+    let env_files = Mode::Development.files().map(|name| dir.join(name));
+    let watched = (source_dirs.clone(), files, env_files);
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let Ok(event) = event else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let (dirs, files) = &watched;
-        let relevant = event
-            .paths
+        let (dirs, files, env_files) = &watched;
+        let paths = &event.paths;
+        if paths
             .iter()
-            .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)));
-        if relevant {
-            let _ = changes.send(());
+            .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)))
+        {
+            let _ = changes.send(Change::Sources);
+        } else if paths.iter().any(|p| env_files.contains(p)) {
+            let _ = changes.send(Change::Env);
         }
     })
     .context("couldn't watch the app's files")?;
@@ -191,11 +208,13 @@ struct Server {
 }
 
 impl Server {
-    /// Starts `exe` on a free port and waits until it accepts connections.
-    /// If it exits first, the error is a [`Crash`].
+    /// Starts `exe` on a free port, with the app's development `.env` files
+    /// loaded, and waits until it accepts connections. If it exits first,
+    /// the error is a [`Crash`].
     async fn start(project: &Project, exe: &Path) -> Result<Self> {
         let port = free_port()?;
         let mut cmd = Command::new(exe);
+        cmd.envs(env::load(&project.dir, Mode::Development)?.vars);
         cmd.args([
             "--host",
             "127.0.0.1",
@@ -346,8 +365,10 @@ fn tee(
 struct Supervisor {
     project: Project,
     entry: PathBuf,
+    /// The server binary of the latest build; `None` when that build failed.
+    exe: Option<PathBuf>,
     server: Option<Server>,
-    changes: mpsc::UnboundedReceiver<()>,
+    changes: mpsc::UnboundedReceiver<Change>,
     state: watch::Sender<State>,
     reloads: broadcast::Sender<()>,
 }
@@ -357,10 +378,15 @@ impl Supervisor {
         loop {
             tokio::select! {
                 change = self.changes.recv() => {
-                    if change.is_none() {
+                    let Some(change) = change else {
                         bail!("the file watcher stopped");
+                    };
+                    // A burst that touches a source as well rebuilds.
+                    if change == Change::Sources || self.settle().await? {
+                        self.rebuild().await?;
+                    } else {
+                        self.restart().await?;
                     }
-                    self.rebuild().await?;
                 }
                 status = server_exit(&mut self.server) => {
                     if let Some(mut server) = self.server.take() {
@@ -384,11 +410,12 @@ impl Supervisor {
             let mut build = self.project.spawn_build(Entry::HyperDev, &self.entry)?;
             let outcome = tokio::select! {
                 result = build.finish() => Some(result),
-                Some(()) = self.changes.recv() => None,
+                Some(_) = self.changes.recv() => None,
             };
             match outcome {
                 Some(Ok(exe)) => break exe,
                 Some(Err(e)) => {
+                    self.exe = None;
                     // The overlay replaces the last good server, so open
                     // tabs don't keep showing what the code no longer says.
                     if let Some(old) = self.server.take() {
@@ -404,20 +431,52 @@ impl Supervisor {
             }
         };
 
+        self.exe = Some(exe.clone());
+        if self.swap_server(&exe).await {
+            println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
+        }
+        Ok(())
+    }
+
+    /// Restarts the server without a build, so it reads the `.env` files
+    /// again, then reloads open tabs.
+    async fn restart(&mut self) -> Result<()> {
+        let files = env::load(&self.project.dir, Mode::Development)
+            .map(|loaded| loaded.files.join(", "))
+            .unwrap_or_default();
+        println!("  ○ Reload env: {files}");
+        let Some(exe) = self.exe.clone() else {
+            // The next successful build starts a server that reads them.
+            println!("  ○ The last build failed; waiting for a change");
+            return Ok(());
+        };
+        self.state.send_replace(State::Building);
+        let start = Instant::now();
+        if self.swap_server(&exe).await {
+            println!("  ✓ Restarted in {:.1}s", start.elapsed().as_secs_f64());
+        }
+        Ok(())
+    }
+
+    /// Stops the running server, starts `exe` in its place and reloads open
+    /// tabs. Returns whether the new server started.
+    async fn swap_server(&mut self, exe: &Path) -> bool {
         if let Some(old) = self.server.take() {
             old.stop().await;
         }
-        match Server::start(&self.project, &exe).await {
+        match Server::start(&self.project, exe).await {
             Ok(server) => {
                 self.state.send_replace(State::Ready(server.port));
                 self.server = Some(server);
                 // No open tabs is fine.
                 let _ = self.reloads.send(());
-                println!("  ✓ Compiled in {:.1}s", start.elapsed().as_secs_f64());
+                true
             }
-            Err(e) => self.fail(e),
+            Err(e) => {
+                self.fail(e);
+                false
+            }
         }
-        Ok(())
     }
 
     /// Shows `error` in the overlay, and reloads open tabs so they show it,
@@ -430,13 +489,15 @@ impl Supervisor {
         let _ = self.reloads.send(());
     }
 
-    /// Waits until no change has arrived for [`DEBOUNCE`].
-    async fn settle(&mut self) -> Result<()> {
+    /// Waits until no change has arrived for [`DEBOUNCE`], and returns
+    /// whether a source file changed in that time.
+    async fn settle(&mut self) -> Result<bool> {
+        let mut sources = false;
         loop {
             match tokio::time::timeout(DEBOUNCE, self.changes.recv()).await {
-                Ok(Some(())) => continue,
+                Ok(Some(change)) => sources |= change == Change::Sources,
                 Ok(None) => bail!("the file watcher stopped"),
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(sources),
             }
         }
     }

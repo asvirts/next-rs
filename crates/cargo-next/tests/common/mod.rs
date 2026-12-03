@@ -112,8 +112,8 @@ pub fn kill(pid: u32, signal: &str) {
     assert!(status.success(), "kill -{signal} {pid} failed");
 }
 
-/// `cargo next dev` running in an app's folder. Dropping it stops it the way
-/// Ctrl-C does.
+/// `cargo next dev` (or `start`) running in an app's folder. Dropping it
+/// stops it the way Ctrl-C does.
 pub struct Dev {
     child: Child,
     pub port: u16,
@@ -124,8 +124,15 @@ pub struct Dev {
 impl Dev {
     /// Starts `cargo next dev` in `app` and waits until it serves.
     pub fn start(app: &Path) -> Self {
+        Self::serve(app, "dev", &[])
+    }
+
+    /// Starts `cargo next <command>` (`dev` or `start`) in `app`, with the
+    /// extra environment variables `env`, and waits until it serves.
+    pub fn serve(app: &Path, command: &str, env: &[(&str, &str)]) -> Self {
         let port = free_port();
-        let mut child = cargo_next(app, &["dev", "--port", &port.to_string()])
+        let mut child = cargo_next(app, &[command, "--port", &port.to_string()])
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
