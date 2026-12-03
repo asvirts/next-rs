@@ -109,3 +109,9 @@ _Avoid_: Client build, frontend build, WASM build
 **Build ID**:
 The content hash of the islands bundle. It changes whenever anything the browser runs or links to changes, so an open tab can tell that a deploy has left it behind.
 _Avoid_: Deployment ID, version, release
+
+### Tooling
+
+**Agent feedback**:
+A report about a problem with next.rs itself that a coding agent drafts while working on an app. `cargo next feedback` turns it into a prefilled GitHub issue, which a human reviews and submits.
+_Avoid_: Telemetry, crash report, auto-report
