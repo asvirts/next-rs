@@ -33,4 +33,6 @@ pub use service::{App, AppService, Mode, ResponseFuture};
 pub mod __private {
     pub use crate::route::{href, segments, write_path};
     pub use crate::route_files::{LayoutFn, PageFn, WithParams, WithoutParams};
+    pub use crate::{__layout_fn as layout_fn, __page_fn as page_fn};
+    pub use next_view::{AnyView, Children};
 }

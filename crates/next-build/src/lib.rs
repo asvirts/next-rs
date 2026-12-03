@@ -10,6 +10,7 @@ mod codegen;
 mod names;
 mod public;
 mod scan;
+mod unsupported;
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,8 @@ pub fn routes() {
     println!("cargo::rerun-if-changed=app");
     // Only when it exists: cargo reruns a build script on every build while a
     // path it watches is missing, which would recompile the app every time.
-    // So a `public/` created later is checked from the next change to `app/`.
+    // So a `public/` created later is checked from the next change to `app/`,
+    // and so are the `middleware.rs` and `instrumentation.rs` this rejects.
     if manifest_dir.join("public").is_dir() {
         println!("cargo::rerun-if-changed=public");
     }
@@ -57,8 +59,11 @@ fn env(name: &str) -> String {
     })
 }
 
+/// Prints each line of `message` as an error and stops the build.
 fn fail(message: &str) -> ! {
-    eprintln!("error: {message}");
+    for line in message.lines() {
+        eprintln!("error: {line}");
+    }
     std::process::exit(1);
 }
 
@@ -66,7 +71,9 @@ fn fail(message: &str) -> ! {
 /// its pages against the files in the `public/` folder beside it.
 pub fn generate(app_dir: &Path) -> Result<String, String> {
     let public_dir = app_dir.with_file_name("public");
-    codegen::generate(&scan::scan(app_dir)?, &public::scan(&public_dir)?)
+    let root = scan::scan(app_dir)?;
+    unsupported::check(&root)?;
+    codegen::generate(&root, &public::scan(&public_dir)?)
 }
 
 #[cfg(test)]
@@ -91,10 +98,66 @@ mod tests {
     }
 
     #[test]
+    fn sibling_catch_alls_must_agree() {
+        let dir = app(&["layout.rs", "docs/[...a]/page.rs", "docs/[...b]/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("`[...a]` and `[...b]`"), "{err}");
+
+        let dir = app(&["layout.rs", "(x)/[...a]/page.rs", "(y)/[[...b]]/page.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("an optional catch-all (`[[...b]]`)"), "{err}");
+    }
+
+    #[test]
+    fn sibling_dynamic_folders_that_agree_are_fine() {
+        let dir = app(&[
+            "layout.rs",
+            "[id]/page.rs",
+            "[id]/edit/page.rs",
+            "(admin)/[id]/settings/page.rs",
+            "[id]/[...rest]/page.rs",
+            "[[...all]]/page.rs",
+            "[[...all]]/_lib/page.rs",
+        ]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
     fn a_page_below_a_catch_all_is_an_error() {
         let dir = app(&["layout.rs", "[...rest]/edit/page.rs"]);
         let err = generate(&dir.path().join("app")).unwrap_err();
         assert!(err.contains("below a catch-all Segment"), "{err}");
+    }
+
+    #[test]
+    fn unsupported_route_files_and_folders_are_all_reported() {
+        let dir = app(&[
+            "layout.rs",
+            "@modal/page.rs",
+            "(.)photo/page.rs",
+            "blog/loading.rs",
+        ]);
+        std::fs::write(dir.path().join("middleware.rs"), "").unwrap();
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert_eq!(err.lines().count(), 4, "{err}");
+        assert!(err.contains("parallel routes"), "{err}");
+        assert!(err.contains("intercepting routes"), "{err}");
+        assert!(
+            err.contains("`loading.rs` (loading UI) is not supported yet"),
+            "{err}"
+        );
+        assert!(
+            err.contains("`middleware.rs` (middleware) is not supported yet"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn private_folders_may_hold_any_name() {
+        let dir = app(&["layout.rs", "_lib/@x/route.rs", "_lib/(.)y/error.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
     }
 
     #[test]
