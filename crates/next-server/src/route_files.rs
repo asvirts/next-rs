@@ -1,0 +1,84 @@
+//! The traits the generated code calls a page or layout fn through. Their
+//! arguments are optional, axum-style, so a static page needn't take a
+//! `Params` it never reads (ADR-0004). Each may be sync or async: it returns a
+//! `View` or a future of one, which `IntoView`'s marker tells apart.
+
+use next_view::{AnyView, Children, IntoView};
+
+/// Marks the impl for a fn that takes no `Params`.
+#[doc(hidden)]
+pub struct WithoutParams;
+
+/// Marks the impl for a fn that takes its Segment's `Params`.
+#[doc(hidden)]
+pub struct WithParams;
+
+/// A `page` fn: `page()` or `page(params)`, sync or async. `Args` tells the
+/// impls apart and is always inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a `page` fn that next.rs can call",
+    label = "this `page` fn has the wrong signature",
+    note = "a page.rs exports `pub fn page() -> impl View` or `pub fn page(params: Params) -> impl View`, either of which may be an `async fn`",
+    note = "`Params` is the one in the page's folder module: `use super::Params;`"
+)]
+pub trait PageFn<Params, Args> {
+    /// Calls the page with its params.
+    fn call(self, params: Params) -> AnyView;
+}
+
+impl<F, P, V, M> PageFn<P, (WithoutParams, M)> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<M>,
+    V::View: Send + 'static,
+{
+    fn call(self, _: P) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
+impl<F, P, V, M> PageFn<P, (WithParams, M)> for F
+where
+    F: FnOnce(P) -> V,
+    V: IntoView<M>,
+    V::View: Send + 'static,
+{
+    fn call(self, params: P) -> AnyView {
+        AnyView::new(self(params).into_view())
+    }
+}
+
+/// A `layout` fn: `layout(children)` or `layout(params, children)`, sync or
+/// async. `Args` tells the impls apart and is always inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a `layout` fn that next.rs can call",
+    label = "this `layout` fn has the wrong signature",
+    note = "a layout.rs exports `pub fn layout(children: Children) -> impl View` or `pub fn layout(params: Params, children: Children) -> impl View`, either of which may be an `async fn`",
+    note = "`Params` is the one in the layout's folder module: `use super::Params;`"
+)]
+pub trait LayoutFn<Params, Args> {
+    /// Calls the layout with its params and the view it wraps.
+    fn call(self, params: Params, children: Children) -> AnyView;
+}
+
+impl<F, P, V, M> LayoutFn<P, (WithoutParams, M)> for F
+where
+    F: FnOnce(Children) -> V,
+    V: IntoView<M>,
+    V::View: Send + 'static,
+{
+    fn call(self, _: P, children: Children) -> AnyView {
+        AnyView::new(self(children).into_view())
+    }
+}
+
+impl<F, P, V, M> LayoutFn<P, (WithParams, M)> for F
+where
+    F: FnOnce(P, Children) -> V,
+    V: IntoView<M>,
+    V::View: Send + 'static,
+{
+    fn call(self, params: P, children: Children) -> AnyView {
+        AnyView::new(self(params, children).into_view())
+    }
+}

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
@@ -140,21 +141,91 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The test environment's variables.
-#[derive(Debug, Clone, Default)]
+/// The `.env` files tests read, highest precedence first. Tests never read
+/// `.env.local` or `.env.test.local`, so they don't depend on the machine
+/// they run on.
+const ENV_FILES: [&str; 2] = [".env.test", ".env"];
+
+/// The test environment's variables: per-test overrides, then the process
+/// environment, then the app's `.env.test`, then its `.env`.
+///
+/// The files are read from the app's folder (Cargo's `CARGO_MANIFEST_DIR`,
+/// or the current folder) when the `TestEnv` is made. Set a variable for one
+/// test with [`set`](TestEnv::set):
+///
+/// ```ignore
+/// let app = next_test::app!(TestApp::builder().env(TestEnv::new().set("GREETING", "hi")));
+/// ```
+#[derive(Debug, Clone)]
 pub struct TestEnv {
-    vars: HashMap<String, String>,
+    overrides: HashMap<String, String>,
+    files: HashMap<String, String>,
+}
+
+impl TestEnv {
+    /// The test environment of the app in Cargo's `CARGO_MANIFEST_DIR`, or
+    /// in the current folder.
+    ///
+    /// Panics if one of its `.env` files can't be read or parsed.
+    pub fn new() -> Self {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Self::in_dir(&dir)
+    }
+
+    /// The test environment of the app in `dir`.
+    ///
+    /// Panics if one of its `.env` files can't be read or parsed.
+    pub fn in_dir(dir: &Path) -> Self {
+        let mut files = HashMap::new();
+        for name in ENV_FILES {
+            let path = dir.join(name);
+            let vars = match dotenvy::from_path_iter(&path) {
+                Ok(vars) => vars,
+                Err(e) if e.not_found() => continue,
+                Err(e) => panic!("couldn't read {}: {e}", path.display()),
+            };
+            for var in vars {
+                let (key, value) =
+                    var.unwrap_or_else(|e| panic!("couldn't parse {}: {e}", path.display()));
+                // A file earlier in ENV_FILES wins.
+                files.entry(key).or_insert(value);
+            }
+        }
+        Self {
+            overrides: HashMap::new(),
+            files,
+        }
+    }
+
+    /// Sets `name` to `value` for this environment only, over the process
+    /// environment and every file.
+    pub fn set(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.overrides.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl Default for TestEnv {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Env for TestEnv {
     fn var(&self, name: &str) -> Option<String> {
-        self.vars.get(name).cloned()
+        self.overrides
+            .get(name)
+            .cloned()
+            .or_else(|| std::env::var(name).ok())
+            .or_else(|| self.files.get(name).cloned())
     }
 }
 
 /// A fresh Test Platform, as a builder: [`build`](PlatformBuilder::build) it
 /// as it is, or swap a slot first. Its Clock is a new [`TestClock`], its Env a
-/// [`TestEnv`], and it has no files.
+/// new [`TestEnv`], and it has no files.
 pub fn test_platform() -> PlatformBuilder {
-    Platform::builder(TestClock::new(), TestEnv::default())
+    Platform::builder(TestClock::new(), TestEnv::new())
 }

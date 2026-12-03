@@ -1,5 +1,5 @@
 //! The names generated code uses: module identifiers from folder and file
-//! names, `Route` variant names and encoded URL paths.
+//! names and `Route` variant names.
 
 /// The Rust module name for a folder or file name: brackets, dots and
 /// parentheses dropped (`(shop)` → `shop`, `[...rest]` → `rest`), other
@@ -44,26 +44,6 @@ pub(crate) fn variant(segments: &[String]) -> Option<String> {
     }
     let starts_well = name.chars().next().is_some_and(char::is_alphabetic);
     starts_well.then_some(name)
-}
-
-/// The encoded URL path for `segments`, as `Route`'s `Display` writes it.
-pub(crate) fn url_path(segments: &[String]) -> String {
-    if segments.is_empty() {
-        return "/".to_owned();
-    }
-    let mut path = String::new();
-    for segment in segments {
-        path.push('/');
-        for byte in segment.bytes() {
-            // RFC 3986 `pchar`, less `%`: everything else is encoded.
-            if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
-                path.push(byte as char);
-            } else {
-                path.push_str(&format!("%{byte:02X}"));
-            }
-        }
-    }
-    path
 }
 
 /// `name` as an identifier: a leading digit gets a `_` in front, and a
@@ -124,16 +104,5 @@ mod tests {
             Some("Blog2024")
         );
         assert_eq!(variant(&segs(&["2024"])), None);
-    }
-
-    #[test]
-    fn url_paths_are_encoded() {
-        assert_eq!(url_path(&[]), "/");
-        assert_eq!(
-            url_path(&segs(&["docs", "getting-started"])),
-            "/docs/getting-started"
-        );
-        assert_eq!(url_path(&segs(&["café"])), "/caf%C3%A9");
-        assert_eq!(url_path(&segs(&["a b%"])), "/a%20b%25");
     }
 }
