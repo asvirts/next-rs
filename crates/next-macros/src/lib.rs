@@ -71,6 +71,19 @@ pub fn rsx(input: TokenStream) -> TokenStream {
 /// `#[prop(default)]` / `#[prop(default = value)]`. `#[prop(into)]` accepts
 /// any value that converts into the prop's type. `children` may be omitted
 /// and is then empty. A sync component is a Shared component.
+///
+/// An `async fn` component is a Server component. It can `.await` data above
+/// its `rsx!`, and runs concurrently with the page's layouts, the page and
+/// every other async component in the request. Its props must be `'static`
+/// and its future `Send`.
+///
+/// ```ignore
+/// #[component]
+/// pub async fn Post(id: u32) -> impl View {
+///     let post = load_post(id).await;
+///     rsx! { article { h2 { "{post.title}" } } }
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as syn::ItemFn);
