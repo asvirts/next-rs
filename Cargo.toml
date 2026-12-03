@@ -40,3 +40,4 @@ tokio = "1.48"
 toml = "0.8"
 tower-service = "0.3"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

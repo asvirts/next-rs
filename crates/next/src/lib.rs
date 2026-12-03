@@ -13,6 +13,12 @@
 //!     rsx! { h1 { "Hello from next.rs" } }
 //! }
 //! ```
+//!
+//! A page, layout or component that can fail returns
+//! [`next::Result<impl View>`](Result) and uses `?` on any
+//! `std::error::Error`. An `Err` renders the framework's 500: the full error
+//! in dev and tests, and in production only a digest, with the full error
+//! logged next to it.
 
 #![warn(missing_docs)]
 

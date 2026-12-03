@@ -3,81 +3,9 @@
 
 mod common;
 
-use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
-use std::process::{Child, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 
-use common::{BUILD_TIMEOUT, cargo, cargo_next, free_port, get, kill, new_app, target_dir};
-
-/// What `cargo next build` prints when it builds, and so what `start` prints
-/// when it has to build first.
-const BUILDING: &str = "Creating an optimized production build";
-
-/// A running `cargo next start`.
-struct Start {
-    child: Option<Child>,
-    stderr: Option<JoinHandle<String>>,
-    port: u16,
-}
-
-impl Start {
-    /// Runs `cargo next start` in `app` and waits until it serves.
-    fn run(app: &Path) -> Self {
-        let port = free_port();
-        let mut child = cargo_next(app, &["start", "--port", &port.to_string()])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
-        let stderr = std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text);
-            text
-        });
-        let (ready_tx, ready_rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if line.contains("Local:") {
-                    let _ = ready_tx.send(());
-                }
-            }
-        });
-        let mut start = Self {
-            child: Some(child),
-            stderr: Some(stderr),
-            port,
-        };
-        if ready_rx.recv_timeout(BUILD_TIMEOUT).is_err() {
-            let (status, stderr) = start.stop();
-            panic!("cargo next start never reported its URL ({status}):\n{stderr}");
-        }
-        start
-    }
-
-    /// Stops the server with SIGTERM, as a process manager would, and
-    /// returns its exit status and everything it wrote to stderr.
-    fn stop(&mut self) -> (ExitStatus, String) {
-        let mut child = self.child.take().expect("not stopped yet");
-        kill(child.id(), "TERM");
-        let status = child.wait().unwrap();
-        let stderr = self.stderr.take().unwrap().join().unwrap();
-        (status, stderr)
-    }
-}
-
-impl Drop for Start {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
+use common::{BUILDING, Start, cargo, cargo_next, get, new_app, target_dir};
 
 /// Writes a test into `app` that saves the document `TestApp` renders for
 /// `/` to the file named by `NEXT_RS_DOC_OUT`.

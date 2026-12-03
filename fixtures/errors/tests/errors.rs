@@ -55,7 +55,11 @@ async fn a_layout_that_fails_is_a_500() {
     let res = next_test::app!().get("/broken").await;
 
     assert_server_error(&res, &["number too large to fit in target type"]);
-    assert!(!res.text().contains("inside a broken layout"), "{}", res.text());
+    assert!(
+        !res.text().contains("inside a broken layout"),
+        "{}",
+        res.text()
+    );
 }
 
 #[next_test::test]

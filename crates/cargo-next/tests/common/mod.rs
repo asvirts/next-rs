@@ -5,8 +5,9 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Generous, because the first run compiles hyper, tokio and the app.
@@ -17,6 +18,11 @@ pub fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .unwrap()
+}
+
+/// The folder of the workspace fixture app `name`, under `fixtures/`.
+pub fn fixture(name: &str) -> PathBuf {
+    repo_root().join("fixtures").join(name)
 }
 
 /// The target folder every CLI test builds into, so only the first run
@@ -95,6 +101,74 @@ pub fn kill(pid: u32, signal: &str) {
         .status()
         .unwrap();
     assert!(status.success(), "kill -{signal} {pid} failed");
+}
+
+/// What `cargo next build` prints when it builds, and so what `start` prints
+/// when it has to build first.
+pub const BUILDING: &str = "Creating an optimized production build";
+
+/// A running `cargo next start`.
+pub struct Start {
+    child: Option<Child>,
+    stderr: Option<JoinHandle<String>>,
+    pub port: u16,
+}
+
+impl Start {
+    /// Runs `cargo next start` in `app` and waits until it serves.
+    pub fn run(app: &Path) -> Self {
+        let port = free_port();
+        let mut child = cargo_next(app, &["start", "--port", &port.to_string()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line.contains("Local:") {
+                    let _ = ready_tx.send(());
+                }
+            }
+        });
+        let mut start = Self {
+            child: Some(child),
+            stderr: Some(stderr),
+            port,
+        };
+        if ready_rx.recv_timeout(BUILD_TIMEOUT).is_err() {
+            let (status, stderr) = start.stop();
+            panic!("cargo next start never reported its URL ({status}):\n{stderr}");
+        }
+        start
+    }
+
+    /// Stops the server with SIGTERM, as a process manager would, and
+    /// returns its exit status and everything it wrote to stderr.
+    pub fn stop(&mut self) -> (ExitStatus, String) {
+        let mut child = self.child.take().expect("not stopped yet");
+        kill(child.id(), "TERM");
+        let status = child.wait().unwrap();
+        let stderr = self.stderr.take().unwrap().join().unwrap();
+        (status, stderr)
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// `cargo next dev` running in an app's folder. Dropping it stops it the way

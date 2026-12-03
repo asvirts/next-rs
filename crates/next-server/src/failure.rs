@@ -1,7 +1,7 @@
 //! What happens to an error a render failed with: the built-in 500, with the
 //! full message in dev and tests and only a digest in production (ADR-0006).
 
-use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::OnceLock;
 
 use next_view::{Error, Html};
@@ -29,8 +29,9 @@ pub(crate) fn server_error(error: &Error, mode: Mode) -> Html {
 /// message offline.
 fn digest(error: &Error) -> String {
     static KEY: OnceLock<RandomState> = OnceLock::new();
-    let mut hasher = KEY.get_or_init(RandomState::new).build_hasher();
-    format!("{error:#}").hash(&mut hasher);
+    let hash = KEY
+        .get_or_init(RandomState::new)
+        .hash_one(format!("{error:#}"));
     // Ten digits or fewer, like Next's digests.
-    (hasher.finish() % 10_000_000_000).to_string()
+    (hash % 10_000_000_000).to_string()
 }
