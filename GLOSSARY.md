@@ -107,5 +107,5 @@ The compilation of the app crate for the browser, under `--cfg next_islands`. It
 _Avoid_: Client build, frontend build, WASM build
 
 **Build ID**:
-The content hash of the islands bundle. It changes whenever anything the browser runs or links to changes, and an open tab whose build ID no longer matches reloads instead of navigating softly.
+The content hash of the islands bundle. It changes whenever anything the browser runs or links to changes, so an open tab can tell that a deploy has left it behind.
 _Avoid_: Deployment ID, version, release
