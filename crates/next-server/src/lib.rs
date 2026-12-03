@@ -16,6 +16,6 @@ mod service;
 
 pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
-pub use context::{NoRequestContext, platform};
+pub use context::{NoRequestContext, platform, with_platform};
 pub use manifest::Manifest;
 pub use service::{App, AppService, Mode, ResponseFuture, RouteDef};

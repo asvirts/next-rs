@@ -18,33 +18,61 @@
 mod html;
 mod platform;
 
+use std::any::Any;
+use std::fmt;
+use std::future::Future;
+
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use next_server::{App, AppService, Mode};
+use next_server::{App, AppService, Clock, Env, Files, Mode, Platform, PlatformBuilder};
 use tower_service::Service as _;
 
 pub use html::{Document, Selection};
-/// Runs an `async fn` test on a current-thread runtime.
+/// Runs an `async fn` test on a current-thread runtime with a fresh Test
+/// Platform installed, so `next::platform()` works in the test body.
 pub use next_macros::test;
 /// Expands to this crate's app on a fresh Test Platform, as a [`TestApp`].
+/// `app!(builder)` runs it on the Platform a [`TestAppBuilder`] describes
+/// instead: `next_test::app!(TestApp::builder().clock(my_clock))`.
 pub use next_macros::test_app as app;
-pub use platform::{TestClock, TestEnv};
+pub use platform::{TestClock, TestEnv, test_platform};
 
 /// An app running on a Test Platform. Requests go straight through its
 /// Service.
 #[derive(Debug, Clone)]
 pub struct TestApp {
     service: AppService,
+    /// The Clock the app reads, when it's a [`TestClock`].
+    clock: Option<TestClock>,
 }
 
 impl TestApp {
     /// Runs `app` on a fresh Test Platform. `next_test::app!()` calls this
     /// with the current crate's app.
     pub fn new(app: App) -> Self {
-        Self {
-            service: app.service(platform::test_platform(), Mode::Test),
+        Self::builder().build(app)
+    }
+
+    /// Starts a Test Platform whose slots can be swapped one at a time. Pass
+    /// it to `next_test::app!(..)` to run the app on it.
+    pub fn builder() -> TestAppBuilder {
+        let clock = TestClock::new();
+        TestAppBuilder {
+            platform: test_platform().clock(clock.clone()),
+            clock: Some(clock),
         }
+    }
+
+    /// The app's Clock. It stands still until [`TestClock::advance`] moves it.
+    ///
+    /// Panics if [`TestAppBuilder::clock`] swapped in a Clock that isn't a
+    /// [`TestClock`]; move that Clock through your own handle instead.
+    pub fn clock(&self) -> &TestClock {
+        self.clock.as_ref().expect(
+            "this app's Clock isn't a TestClock: TestApp::builder().clock(..) swapped it, \
+             so move it through your own handle",
+        )
     }
 
     /// Sends a GET for `path` and returns the response.
@@ -71,6 +99,52 @@ impl TestApp {
             headers: parts.headers,
             body,
         }
+    }
+}
+
+/// A Test Platform under construction, for [`TestApp::builder`]. Each slot
+/// starts as the Test Platform's and can be swapped on its own.
+pub struct TestAppBuilder {
+    platform: PlatformBuilder,
+    /// The Clock in the Platform, when it's a [`TestClock`].
+    clock: Option<TestClock>,
+}
+
+impl TestAppBuilder {
+    /// Swaps the Clock. If `clock` is a [`TestClock`], [`TestApp::clock`]
+    /// returns it.
+    pub fn clock(mut self, clock: impl Clock) -> Self {
+        let test_clock = (&clock as &dyn Any).downcast_ref::<TestClock>().cloned();
+        self.platform = self.platform.clock(clock);
+        self.clock = test_clock;
+        self
+    }
+
+    /// Swaps the Files Capability. The Test Platform's default has no files.
+    pub fn files(mut self, files: impl Files) -> Self {
+        self.platform = self.platform.files(files);
+        self
+    }
+
+    /// Swaps the Env.
+    pub fn env(mut self, env: impl Env) -> Self {
+        self.platform = self.platform.env(env);
+        self
+    }
+
+    /// Runs `app` on this Platform. `next_test::app!(builder)` calls this with
+    /// the current crate's app.
+    pub fn build(self, app: App) -> TestApp {
+        TestApp {
+            service: app.service(self.platform.build(), Mode::Test),
+            clock: self.clock,
+        }
+    }
+}
+
+impl fmt::Debug for TestAppBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestAppBuilder").finish_non_exhaustive()
     }
 }
 
@@ -104,16 +178,24 @@ impl TestResponse {
     }
 }
 
+/// Runs `fut` with `platform` installed ambiently, so that `next::platform()`
+/// and the functions built on it return `platform` while `fut` runs, as they
+/// would inside a request.
+pub fn with_platform<F: Future>(platform: Platform, fut: F) -> impl Future<Output = F::Output> {
+    next_server::with_platform(platform, Mode::Test, fut)
+}
+
 #[doc(hidden)]
 pub mod __private {
     use std::future::Future;
 
-    /// Runs a test's future to completion on a current-thread runtime.
+    /// Runs a test's future to completion on a current-thread runtime, with a
+    /// fresh Test Platform installed.
     pub fn run<F: Future>(fut: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("couldn't build the test runtime")
-            .block_on(fut)
+            .block_on(crate::with_platform(crate::test_platform().build(), fut))
     }
 }
