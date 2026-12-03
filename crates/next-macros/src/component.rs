@@ -13,6 +13,10 @@
 //! setter takes the closure `rsx!` wraps the prop expression in; plain setters
 //! convert it through `IntoProp`, whose marker parameter leaves room for
 //! `Signal<T>` props (ADR-0002).
+//!
+//! An `async fn` component is a Server component. Its body moves into an
+//! inner `async fn` with the same signature, and the component returns that
+//! future as an `AsyncView`, which runs alongside the rest of the page.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
@@ -31,12 +35,6 @@ pub fn expand(attr: TokenStream, func: ItemFn) -> syn::Result<TokenStream> {
         ));
     }
     let sig = &func.sig;
-    if let Some(asyncness) = sig.asyncness {
-        return Err(syn::Error::new(
-            asyncness.span(),
-            "async components (Server components) are not supported yet",
-        ));
-    }
     let name = &sig.ident;
     if !name
         .to_string()
@@ -135,13 +133,33 @@ pub fn expand(attr: TokenStream, func: ItemFn) -> syn::Result<TokenStream> {
     });
 
     let doc_props = format!("The props of [`{name}`], which `rsx!` builds.");
-    Ok(quote! {
-        #(#attrs)*
-        #[allow(non_snake_case)]
-        #vis fn #name #impl_generics(__props: #props_ty #ty_generics) #output #where_clause {
-            let #props_ty { #(#pats,)* } = __props;
-            #(#stmts)*
+    let component = if sig.asyncness.is_some() {
+        let inner = format_ident!("__{name}");
+        let generics = &sig.generics;
+        quote! {
+            #(#attrs)*
+            #[allow(non_snake_case)]
+            #vis fn #name #impl_generics(__props: #props_ty #ty_generics) -> impl ::next::View #where_clause {
+                #[allow(non_snake_case)]
+                async fn #inner #generics(#(#pats: #tys,)*) #output #where_clause {
+                    #(#stmts)*
+                }
+                let #props_ty { #(#fields,)* } = __props;
+                ::next::view::AsyncView::new(#inner(#(#fields,)*))
+            }
         }
+    } else {
+        quote! {
+            #(#attrs)*
+            #[allow(non_snake_case)]
+            #vis fn #name #impl_generics(__props: #props_ty #ty_generics) #output #where_clause {
+                let #props_ty { #(#pats,)* } = __props;
+                #(#stmts)*
+            }
+        }
+    };
+    Ok(quote! {
+        #component
 
         #[doc = #doc_props]
         #[doc(hidden)]

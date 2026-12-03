@@ -1,5 +1,8 @@
 //! The [`View`] trait and the server-side HTML writer behind `rsx!`.
 //!
+//! Async pages, layouts and components render through a [`Render`], which
+//! polls them all together and writes the document in order.
+//!
 //! This milestone has only the SSR writer. The hydrate walker for islands will
 //! be generated from the same `rsx!` later, and must stay byte-exact with what
 //! this writer produces.
@@ -9,8 +12,11 @@
 use std::fmt::Write as _;
 
 mod error;
+mod render;
 
 pub use error::{Error, Result};
+use render::Hole;
+pub use render::{AsyncView, Awaited, IntoView, Ready, Render};
 
 /// The buffer a page is rendered into.
 ///
@@ -21,15 +27,31 @@ pub use error::{Error, Result};
 /// the writer remembers where they close, so the framework can add its own
 /// markup there after the page has rendered (the dev reload script now; the
 /// App stylesheet link, metadata and the JS loader later).
-#[derive(Debug, Default)]
+///
+/// An async part of the page leaves a hole that its markup fills later; a
+/// [`Render`] fills them all and returns the whole document.
+#[derive(Default)]
 pub struct Html {
     buf: String,
     /// Where the last `</head>` written as markup starts.
     head_end: Option<usize>,
     /// Where the last `</body>` written as markup starts.
     body_end: Option<usize>,
-    /// The first error a view failed with, if any did.
-    failure: Option<Error>,
+    /// The async parts not filled in yet, each with where it goes in `buf`.
+    holes: Vec<(usize, Hole)>,
+    /// The first error a view failed with, if any did, with how many holes
+    /// came before it, so it can be ordered against failures in the holes.
+    failure: Option<(usize, Error)>,
+}
+
+impl std::fmt::Debug for Html {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Html")
+            .field("buf", &self.buf)
+            .field("holes", &self.holes.len())
+            .field("failure", &self.failure.as_ref().map(|(_, e)| e))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Html {
@@ -76,6 +98,12 @@ impl Html {
                 *point += markup.len();
             }
         }
+        // A hole just before the closing tag stays before the new markup.
+        for (point, _) in &mut self.holes {
+            if *point > at {
+                *point += markup.len();
+            }
+        }
     }
 
     /// Writes text content, escaping `&`, `<` and `>`.
@@ -91,23 +119,25 @@ impl Html {
 
     /// Records that a view failed with `error`. The render goes on, but the
     /// framework answers with an error page instead of this markup. Only the
-    /// first failure, in document order, is kept.
+    /// first failure, in document order, is kept, counting those in async
+    /// parts where the part is placed.
     pub fn fail(&mut self, error: Error) {
-        self.failure.get_or_insert(error);
+        self.failure.get_or_insert((self.holes.len(), error));
     }
 
     /// The first error a view failed with, which the framework renders
     /// instead of the page.
     pub fn take_failure(&mut self) -> Option<Error> {
-        self.failure.take()
+        self.failure.take().map(|(_, error)| error)
     }
 
-    /// The markup written so far.
+    /// The markup written so far, without the async parts still to fill in.
     pub fn as_str(&self) -> &str {
         &self.buf
     }
 
-    /// Consumes the buffer and returns its markup.
+    /// Consumes the buffer and returns its markup, without the async parts
+    /// still to fill in.
     pub fn into_string(self) -> String {
         self.buf
     }

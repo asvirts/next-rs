@@ -536,21 +536,26 @@ fn write_app(pages: &[Page], code: &mut String) {
     let mut arms = String::new();
     for page in pages {
         let page_params = params_value(&page.module, page.params().map(clone));
-        let mut view = format!(
+        let mut calls = vec![format!(
             "::next::server::__private::PageFn::call({}::page, {page_params})",
             page.module.join("::")
-        );
+        )];
         for layout in page.layouts.iter().rev() {
             let layout_params =
                 params_value(&layout.module, page.params().take(layout.params).map(clone));
-            view = format!(
-                "::next::server::__private::LayoutFn::call({}::layout, {layout_params}, {view})",
+            calls.push(format!(
+                "::next::server::__private::LayoutFn::call({}::layout, {layout_params}, children)",
                 layout.module.join("::")
-            );
+            ));
+        }
+        let (root, inner) = calls.split_last().expect("a page is always started");
+        let mut body = String::new();
+        for call in inner {
+            writeln!(body, "            let children = parts.start({call});").unwrap();
         }
         writeln!(
             arms,
-            "        Route::{}{} => {view},",
+            "        Route::{}{} => {{\n{body}            parts.start({root})\n        }}",
             page.variant,
             fields(page, |_| String::new())
         )
@@ -564,12 +569,13 @@ fn write_app(pages: &[Page], code: &mut String) {
          pub fn __next_app() -> ::next::App {{\n    \
          ::next::App::new(|path| {{\n        \
          let route = Route::parse(path)?;\n        \
-         ::core::option::Option::Some(::next::server::Page::new(move || __next_render(route)))\n    \
+         ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
          }})\n}}\n\n\
-         /// Renders a page inside its layouts, from the root down, handing each its\n\
-         /// Segment's `Params`.\n\
+         /// Starts a page, then its layouts from the innermost out, each wrapping the\n\
+         /// `Children` of the one before and given its Segment's `Params`. They all\n\
+         /// run concurrently.\n\
          #[cfg(not(next_islands))]\n\
-         fn __next_render(route: Route) -> ::next::view::AnyView {{\n    \
+         fn __next_render(route: Route, parts: &mut ::next::view::Render) -> ::next::Children {{\n    \
          match route {{\n{arms}    }}\n}}\n"
     )
     .unwrap();

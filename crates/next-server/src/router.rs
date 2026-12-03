@@ -2,7 +2,7 @@
 //! routing, the methods a page answers, and the built-in 404 and 500.
 
 use http::{Method, Response, StatusCode, Uri};
-use next_view::{AnyView, Html, View as _};
+use next_view::{Children, Html, Render, View as _, ViewFn};
 
 use crate::{App, Body, Files, Mode, failure, public, responses};
 
@@ -13,12 +13,15 @@ const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
 pub struct Page {
-    render: Box<dyn FnOnce() -> AnyView + Send>,
+    render: Box<dyn FnOnce(&mut Render) -> Children + Send>,
 }
 
 impl Page {
-    /// A page that `render` renders inside its layouts.
-    pub fn new(render: impl FnOnce() -> AnyView + Send + 'static) -> Self {
+    /// A page that `render` starts on a [`Render`]: the page first, then each
+    /// layout from the innermost out, each given the `Children` the one
+    /// before returned. It returns the root layout's. Every part runs
+    /// concurrently from the moment it starts.
+    pub fn new(render: impl FnOnce(&mut Render) -> Children + Send + 'static) -> Self {
         Self {
             render: Box::new(render),
         }
@@ -72,13 +75,20 @@ async fn respond(
     if method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page, mode)
+    render(page, mode).await
 }
 
-fn render(page: Page, mode: Mode) -> Response<Body> {
-    let mut out = Html::new();
-    out.raw("<!DOCTYPE html>");
-    (page.render)().render(&mut out);
+/// Renders the page inside its layouts. They all run concurrently inside
+/// this one future, with no spawning, and the document comes out in order.
+async fn render(page: Page, mode: Mode) -> Response<Body> {
+    let mut parts = Render::new();
+    let root = (page.render)(&mut parts);
+    let mut out = parts
+        .finish(ViewFn(move |out: &mut Html| {
+            out.raw("<!DOCTYPE html>");
+            root.render(out);
+        }))
+        .await;
     // A page, layout or component that returned `Err` failed the whole page.
     let status = match out.take_failure() {
         None => StatusCode::OK,

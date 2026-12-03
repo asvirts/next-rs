@@ -19,6 +19,11 @@
 //! `std::error::Error`. An `Err` renders the framework's 500: the full error
 //! in dev and tests, and in production only a digest, with the full error
 //! logged next to it.
+//!
+//! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
+//! Every layout, the page and every async component in a request run
+//! concurrently inside the one request future, and the document is still
+//! written in order.
 
 #![warn(missing_docs)]
 
