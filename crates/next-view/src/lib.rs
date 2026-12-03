@@ -420,6 +420,19 @@ pub mod __rsx {
         }
     }
 
+    /// A component's props builder that takes HTML attributes named by a
+    /// string, such as `"data-testid": ..`, and passes them through to an
+    /// element, as `Link` does.
+    #[diagnostic::on_unimplemented(
+        message = "this component takes no attributes named by a string",
+        label = "`{Self}` has no `\"name\": value` attributes",
+        note = "a component's props are named by identifiers; string names are for HTML attributes on elements and on `Link`"
+    )]
+    pub trait Attributes: Sized {
+        /// Adds the attribute `name`, written as on an element.
+        fn attr<A: AttrValue>(self, name: &str, value: impl FnOnce() -> A) -> Self;
+    }
+
     /// Converts a prop expression, which `rsx!` wraps in a closure, into the
     /// prop's declared type `T` (ADR-0002, decision 9 of #9).
     ///

@@ -1,0 +1,15 @@
+[package]
+name = "fixture-link"
+description = "A fixture app: typed `Link`s to static and dynamic Routes and to an `Href` with a query and a hash."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true
