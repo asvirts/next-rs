@@ -68,3 +68,33 @@ fn a_type_error_shows_the_overlay_until_the_page_is_fixed() {
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains("<h1>Fixed</h1>"), "{body}");
 }
+
+#[test]
+fn a_route_codegen_error_from_build_rs_shows_in_the_overlay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "codegen-error");
+    let dev = Dev::start(&app);
+    let tab = EventStream::open(dev.port, EVENTS);
+
+    // A Route group adds nothing to the URL, so this page also serves `/`.
+    let group = app.join("app/(shop)");
+    std::fs::create_dir(&group).unwrap();
+    std::fs::copy(app.join("app/page.rs"), group.join("page.rs")).unwrap();
+    assert_reload(&tab);
+
+    let (head, body) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(
+        body.contains("app/page.rs and app/(shop)/page.rs both serve `/`"),
+        "{body}"
+    );
+    // Only the build script's error, not cargo's report around it.
+    assert!(!body.contains("--- stdout"), "{body}");
+    assert!(body.contains(DEV_SCRIPT), "{body}");
+
+    std::fs::remove_dir_all(&group).unwrap();
+    assert_reload(&tab);
+    let (head, body) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.contains("<h1>Hello from next.rs</h1>"), "{body}");
+}

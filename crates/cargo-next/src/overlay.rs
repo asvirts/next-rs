@@ -119,12 +119,20 @@ impl Overlay {
     pub fn new(error: &anyhow::Error, app_dir: &Path) -> Self {
         let relative = |text: &str| relative_to(app_dir, &strip_ansi(text));
         if let Some(failure) = error.downcast_ref::<BuildFailure>() {
-            let errors = if failure.diagnostics.is_empty() {
-                // A build script failed, or cargo did: show what it printed.
+            let stderr = strip_ansi(&failure.stderr);
+            let errors = if let Some((package, output)) = build_script_error(&stderr) {
+                // Route codegen's errors, among others.
+                vec![Section {
+                    heading: Some(format!("build.rs of `{package}`")),
+                    message: None,
+                    detail: relative(&output),
+                }]
+            } else if failure.diagnostics.is_empty() {
+                // Cargo itself failed: show what it printed.
                 vec![Section {
                     heading: None,
                     message: None,
-                    detail: relative(cargo_errors(&failure.stderr)),
+                    detail: relative(cargo_errors(&stderr)),
                 }]
             } else {
                 failure
@@ -243,6 +251,37 @@ fn cargo_errors(stderr: &str) -> &str {
         offset += line.len();
     }
     stderr
+}
+
+/// The package and the stderr of a build script that failed, from cargo's
+/// report of it:
+///
+/// ```text
+/// error: failed to run custom build command for `app v0.1.0 (/path/to/app)`
+///
+/// Caused by:
+///   process didn't exit successfully: `…/build-script-build` (exit status: 1)
+///   --- stdout
+///   …
+///   --- stderr
+///   error: …
+/// ```
+fn build_script_error(stderr: &str) -> Option<(String, String)> {
+    const FAILED: &str = "error: failed to run custom build command for `";
+    let mut lines = stderr.lines();
+    let package = lines.find_map(|line| line.strip_prefix(FAILED))?;
+    let package = package.split([' ', '`']).next().unwrap_or(package);
+    lines.find(|line| line.trim() == "--- stderr")?;
+    let mut output = String::new();
+    for line in lines {
+        // The report is indented by two spaces; cargo's next message isn't.
+        let Some(line) = line.strip_prefix("  ").or(line.is_empty().then_some("")) else {
+            break;
+        };
+        output.push_str(line);
+        output.push('\n');
+    }
+    Some((package.to_owned(), output.trim_end().to_owned()))
 }
 
 /// Shows paths inside the app's folder relative to it, as the app's
