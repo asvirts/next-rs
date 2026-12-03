@@ -1,8 +1,13 @@
 //! `cargo next`: the next.rs command line.
 
+mod build;
 mod dev;
+mod env;
 mod new;
+mod overlay;
+mod process;
 mod project;
+mod start;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,6 +39,19 @@ enum Command {
         #[arg(short, long, default_value_t = 3000)]
         port: u16,
     },
+    /// Build the app for production: a self-host server with its static
+    /// files beside it, in target/next/hyper/.
+    Build,
+    /// Serve the production build, building it first if it's out of date.
+    Start {
+        /// The port to listen on.
+        #[arg(short, long, default_value_t = 3000)]
+        port: u16,
+        /// The host to listen on. Every interface by default, as `next start`
+        /// listens.
+        #[arg(short = 'H', long, visible_alias = "host", default_value = "0.0.0.0")]
+        hostname: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -41,6 +59,8 @@ fn main() -> ExitCode {
     let result = match command {
         Command::New { name, next_path } => new::run(&name, next_path.as_deref()),
         Command::Dev { port } => dev::run(port),
+        Command::Build => build::run(),
+        Command::Start { port, hostname } => start::run(&hostname, port),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

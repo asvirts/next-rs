@@ -1,0 +1,98 @@
+//! The framework's built-in responses: documents, the 404 and 500 pages,
+//! redirects and 405.
+
+use http::{Response, StatusCode, header};
+use next_view::Html;
+
+use crate::{Body, Redirect};
+
+/// The methods a page answers.
+pub(crate) const PAGE_METHODS: &str = "GET, HEAD";
+
+/// A complete HTML document.
+pub(crate) fn document(status: StatusCode, html: String) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::full(html))
+        .expect("static response parts are valid")
+}
+
+/// The built-in 404, which an unmatched URL gets.
+pub(crate) fn not_found() -> Response<Body> {
+    document(StatusCode::NOT_FOUND, not_found_document().into_string())
+}
+
+/// The built-in 404 document, which an unmatched URL and a page that returned
+/// NotFound both get. It's standalone rather than wrapped in the app's
+/// layouts, so it works even when a layout is what's broken.
+pub(crate) fn not_found_document() -> Html {
+    let mut out = Html::new();
+    out.raw(
+        "<!DOCTYPE html><html><head><title>404: This page could not be found</title></head>\
+         <body><h1>404</h1><p>This page could not be found.</p></body></html>",
+    );
+    out
+}
+
+/// The start of the built-in 500 document, up to its message.
+const SERVER_ERROR_START: &str = "<!DOCTYPE html><html><head><title>500: Internal Server Error</title></head>\
+     <body><h1>500</h1>";
+
+/// The built-in 500 document as dev and tests see it: the full error.
+pub(crate) fn server_error_with_message(message: &str) -> Html {
+    let mut out = Html::new();
+    out.raw(SERVER_ERROR_START);
+    out.raw("<p>Internal Server Error.</p><pre id=\"__next_error\">");
+    out.text(message);
+    out.raw("</pre></body></html>");
+    out
+}
+
+/// The built-in 500 document as production serves it: only the digest the
+/// full error is logged under, in Next's words.
+pub(crate) fn server_error_with_digest(digest: &str) -> Html {
+    let mut out = Html::new();
+    out.raw(SERVER_ERROR_START);
+    out.raw(
+        "<p>Application error: a server-side exception has occurred \
+         (see the server logs for more information).</p><p>Digest: ",
+    );
+    out.text(digest);
+    out.raw("</p></body></html>");
+    out
+}
+
+/// A 308 to `location`, which must be a path on this site.
+pub(crate) fn permanent_redirect(location: &str) -> Response<Body> {
+    redirect(StatusCode::PERMANENT_REDIRECT, location)
+}
+
+/// The response for a [`Redirect`] a page returned: a 307, or a 308 when
+/// it's permanent, to its encoded URL.
+pub(crate) fn redirect_to(target: &Redirect) -> Response<Body> {
+    let status = if target.is_permanent() {
+        StatusCode::PERMANENT_REDIRECT
+    } else {
+        StatusCode::TEMPORARY_REDIRECT
+    };
+    redirect(status, &target.location().to_string())
+}
+
+/// A redirect to `location`, which must be a URL on this site.
+fn redirect(status: StatusCode, location: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::LOCATION, location)
+        .body(Body::empty())
+        .expect("a location built from a valid URI or an Href is a valid header")
+}
+
+/// A 405 for a method a page doesn't answer.
+pub(crate) fn method_not_allowed() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::METHOD_NOT_ALLOWED)
+        .header(header::ALLOW, PAGE_METHODS)
+        .body(Body::empty())
+        .expect("static response parts are valid")
+}

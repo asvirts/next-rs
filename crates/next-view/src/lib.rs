@@ -1,5 +1,8 @@
 //! The [`View`] trait and the server-side HTML writer behind `rsx!`.
 //!
+//! Async pages, layouts and components render through a [`Render`], which
+//! polls them all together and writes the document in order.
+//!
 //! This milestone has only the SSR writer. The hydrate walker for islands will
 //! be generated from the same `rsx!` later, and must stay byte-exact with what
 //! this writer produces.
@@ -8,13 +11,47 @@
 
 use std::fmt::Write as _;
 
+mod error;
+mod render;
+
+pub use error::{__set_redacted, Error, Result};
+use render::Hole;
+pub use render::{AsyncView, Awaited, IntoView, Ready, Render};
+
 /// The buffer a page is rendered into.
 ///
 /// `rsx!` writes trusted markup with [`Html::raw`] and every dynamic value
 /// through [`Html::text`] or an [`AttrValue`], which escape it.
-#[derive(Debug, Default)]
+///
+/// The root layout's `head` and `body` are the framework's insertion points:
+/// the writer remembers where they close, so the framework can add its own
+/// markup there after the page has rendered (the dev reload script now; the
+/// App stylesheet link, metadata and the JS loader later).
+///
+/// An async part of the page leaves a hole that its markup fills later; a
+/// [`Render`] fills them all and returns the whole document.
+#[derive(Default)]
 pub struct Html {
     buf: String,
+    /// Where the last `</head>` written as markup starts.
+    head_end: Option<usize>,
+    /// Where the last `</body>` written as markup starts.
+    body_end: Option<usize>,
+    /// The async parts not filled in yet, each with where it goes in `buf`.
+    holes: Vec<(usize, Hole)>,
+    /// The first error a view failed with, if any did, with how many holes
+    /// came before it, so it can be ordered against failures in the holes.
+    failure: Option<(usize, Error)>,
+}
+
+impl std::fmt::Debug for Html {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Html")
+            .field("buf", &self.buf)
+            .field("holes", &self.holes.len())
+            .field("failure", &self.failure.as_ref().map(|(_, e)| e))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Html {
@@ -26,7 +63,47 @@ impl Html {
     /// Writes markup as is. Only the framework and `rsx!` call this, with
     /// markup they built themselves.
     pub fn raw(&mut self, markup: &str) {
+        // Text and attribute values are escaped, so a closing tag can only
+        // come from markup. The root layout's is the last one written.
+        if let Some(i) = markup.rfind("</head>") {
+            self.head_end = Some(self.buf.len() + i);
+        }
+        if let Some(i) = markup.rfind("</body>") {
+            self.body_end = Some(self.buf.len() + i);
+        }
         self.buf.push_str(markup);
+    }
+
+    /// Inserts framework markup just before the root layout's `</head>`, or
+    /// at the end if nothing closed a `head`.
+    pub fn insert_at_head_end(&mut self, markup: &str) {
+        self.insert(self.head_end, markup);
+    }
+
+    /// Inserts framework markup just before the root layout's `</body>`, or
+    /// at the end if nothing closed a `body`.
+    pub fn insert_at_body_end(&mut self, markup: &str) {
+        self.insert(self.body_end, markup);
+    }
+
+    fn insert(&mut self, at: Option<usize>, markup: &str) {
+        let at = at.unwrap_or(self.buf.len());
+        self.buf.insert_str(at, markup);
+        // Keep the other insertion points pointing at their closing tags.
+        for point in [&mut self.head_end, &mut self.body_end]
+            .into_iter()
+            .flatten()
+        {
+            if *point >= at {
+                *point += markup.len();
+            }
+        }
+        // A hole just before the closing tag stays before the new markup.
+        for (point, _) in &mut self.holes {
+            if *point > at {
+                *point += markup.len();
+            }
+        }
     }
 
     /// Writes text content, escaping `&`, `<` and `>`.
@@ -40,12 +117,27 @@ impl Html {
         escape_into(&mut self.buf, value, true);
     }
 
-    /// The markup written so far.
+    /// Records that a view failed with `error`. The render goes on, but the
+    /// framework answers with an error page instead of this markup. Only the
+    /// first failure, in document order, is kept, counting those in async
+    /// parts where the part is placed.
+    pub fn fail(&mut self, error: Error) {
+        self.failure.get_or_insert((self.holes.len(), error));
+    }
+
+    /// The first error a view failed with, which the framework renders
+    /// instead of the page.
+    pub fn take_failure(&mut self) -> Option<Error> {
+        self.failure.take().map(|(_, error)| error)
+    }
+
+    /// The markup written so far, without the async parts still to fill in.
     pub fn as_str(&self) -> &str {
         &self.buf
     }
 
-    /// Consumes the buffer and returns its markup.
+    /// Consumes the buffer and returns its markup, without the async parts
+    /// still to fill in.
     pub fn into_string(self) -> String {
         self.buf
     }
@@ -72,7 +164,7 @@ fn escape_into(out: &mut String, s: &str, attr: bool) {
 /// Something that renders to HTML on the server.
 ///
 /// Every `rsx!` block is a `View`, and so are strings and numbers (as escaped
-/// text), `()`, `Option<V>` and [`AnyView`].
+/// text), `()`, `Option<V>`, `next::Result<V>` and [`AnyView`].
 pub trait View {
     /// Writes this view's markup into `out`.
     fn render(self, out: &mut Html);
@@ -126,6 +218,18 @@ impl<V: View> View for Option<V> {
     }
 }
 
+/// A fallible view, which is what a page, layout or component returning
+/// `next::Result<impl View>` gives. An `Err` fails the render
+/// ([`Html::fail`]) and writes nothing.
+impl<V: View> View for Result<V> {
+    fn render(self, out: &mut Html) {
+        match self {
+            Ok(view) => view.render(out),
+            Err(error) => out.fail(error),
+        }
+    }
+}
+
 /// A view made from a closure that writes markup. This is what `rsx!`
 /// expands to.
 pub struct ViewFn<F>(pub F);
@@ -143,6 +247,22 @@ impl AnyView {
     /// Erases a view's type.
     pub fn new(view: impl View + Send + 'static) -> Self {
         Self(Box::new(move |out| view.render(out)))
+    }
+}
+
+/// An empty view, which is what a component's `children` are when the call
+/// passes none.
+impl Default for AnyView {
+    fn default() -> Self {
+        Self::new(())
+    }
+}
+
+/// An `rsx!` block converts into an `AnyView`, so a `#[prop(into)]` view prop
+/// takes one as is.
+impl<F: FnOnce(&mut Html) + Send + 'static> From<ViewFn<F>> for AnyView {
+    fn from(view: ViewFn<F>) -> Self {
+        Self::new(view)
     }
 }
 
@@ -225,6 +345,145 @@ impl<T: AttrValue> AttrValue for Option<T> {
     }
 }
 
+/// What `rsx!` expands to. Not for app code.
+///
+/// Every dynamic part of `rsx!` arrives here as an `FnOnce` closure, as
+/// ADR-0002 requires: the native build renders once, so each closure runs
+/// once, in document order, and may move the values it uses.
+#[doc(hidden)]
+pub mod __rsx {
+    use std::fmt::{Display, Write as _};
+    use std::marker::PhantomData;
+
+    use super::{AttrValue, Html, View};
+
+    /// Runs a control-flow operand: an `if` condition, a `for` iterator or a
+    /// `match` scrutinee.
+    pub fn eval<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
+    /// Writes `{expr}`.
+    pub fn view<V: View>(out: &mut Html, f: impl FnOnce() -> V) {
+        f().render(out);
+    }
+
+    /// Writes a format-string text node, escaped.
+    pub fn text(out: &mut Html, f: impl FnOnce() -> String) {
+        out.text(&f());
+    }
+
+    /// Writes `name: value`.
+    pub fn attr<A: AttrValue>(out: &mut Html, name: &str, f: impl FnOnce() -> A) {
+        f().write_attr(name, out);
+    }
+
+    /// Writes `dangerous_inner_html: value` as is.
+    pub fn inner_html<H: Display>(out: &mut Html, f: impl FnOnce() -> H) {
+        let _ = write!(out.buf, "{}", f());
+    }
+
+    /// A `#[component]`'s props struct, which `rsx!` fills through its
+    /// builder.
+    pub trait Props {
+        /// The builder with every prop unset.
+        type Builder;
+
+        /// Starts building the props.
+        fn builder() -> Self::Builder;
+    }
+
+    /// The props builder of the component `f`, found from its signature so
+    /// `rsx!` needs only the component's name or path.
+    pub fn props<P: Props, V>(_f: &impl FnOnce(P) -> V) -> P::Builder {
+        P::builder()
+    }
+
+    /// A builder slot for the prop `Name` that the call hasn't set.
+    pub struct Missing<Name>(PhantomData<Name>);
+
+    impl<Name> Missing<Name> {
+        /// The unset slot.
+        pub const fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    impl<Name> Default for Missing<Name> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// A builder slot that holds a prop's value.
+    pub struct Set<T>(pub T);
+
+    /// A slot that must be set: a prop declared without `optional` or
+    /// `default`. A call that misses one fails at `build()`, and the error
+    /// names the slot's type, `Missing<prop_name>`.
+    pub trait Required<T> {
+        /// The prop's value.
+        fn take(self) -> T;
+    }
+
+    impl<T> Required<T> for Set<T> {
+        fn take(self) -> T {
+            self.0
+        }
+    }
+
+    /// A slot that falls back to a default when the call leaves it unset.
+    pub trait OrDefault<T> {
+        /// The prop's value, or `default()` if unset.
+        fn or_else(self, default: impl FnOnce() -> T) -> T;
+    }
+
+    impl<T> OrDefault<T> for Set<T> {
+        fn or_else(self, _: impl FnOnce() -> T) -> T {
+            self.0
+        }
+    }
+
+    impl<T, Name> OrDefault<T> for Missing<Name> {
+        fn or_else(self, default: impl FnOnce() -> T) -> T {
+            default()
+        }
+    }
+
+    /// A component's props builder that takes HTML attributes named by a
+    /// string, such as `"data-testid": ..`, and passes them through to an
+    /// element, as `Link` does.
+    #[diagnostic::on_unimplemented(
+        message = "this component takes no attributes named by a string",
+        label = "`{Self}` has no `\"name\": value` attributes",
+        note = "a component's props are named by identifiers; string names are for HTML attributes on elements and on `Link`"
+    )]
+    pub trait Attributes: Sized {
+        /// Adds the attribute `name`, written as on an element.
+        fn attr<A: AttrValue>(self, name: &str, value: impl FnOnce() -> A) -> Self;
+    }
+
+    /// Converts a prop expression, which `rsx!` wraps in a closure, into the
+    /// prop's declared type `T` (ADR-0002, decision 9 of #9).
+    ///
+    /// `Marker` lets several conversions coexist without overlapping. Today
+    /// there is one, [`Once`]: a plain `T` prop is read once. Islands will add
+    /// a second, for `Signal<T>` props that stay live.
+    pub trait IntoProp<T, Marker> {
+        /// The prop's value.
+        fn into_prop(self) -> T;
+    }
+
+    /// The [`IntoProp`] marker for a plain prop, read once.
+    pub struct Once;
+
+    impl<T, F: FnOnce() -> T> IntoProp<T, Once> for F {
+        fn into_prop(self) -> T {
+            self()
+        }
+    }
+}
+
 /// Renders a view to a string.
 pub fn render_to_string(view: impl View) -> String {
     let mut out = Html::new();
@@ -249,6 +508,30 @@ mod tests {
         let mut out = Html::new();
         "x\"><script>'".write_attr("title", &mut out);
         assert_eq!(out.as_str(), r#" title="x&quot;&gt;&lt;script&gt;&#39;""#);
+    }
+
+    #[test]
+    fn framework_markup_goes_at_the_end_of_the_root_layouts_head_and_body() {
+        let mut out = Html::new();
+        out.raw("<!DOCTYPE html><html><head><title>");
+        out.text("</head></body>");
+        out.raw("</title></head><body><main>");
+        out.raw("</main></body></html>");
+        out.insert_at_body_end("<script></script>");
+        out.insert_at_head_end("<link>");
+        assert_eq!(
+            out.as_str(),
+            "<!DOCTYPE html><html><head><title>&lt;/head&gt;&lt;/body&gt;</title><link></head>\
+             <body><main></main><script></script></body></html>"
+        );
+    }
+
+    #[test]
+    fn without_a_body_framework_markup_goes_at_the_end() {
+        let mut out = Html::new();
+        out.raw("<p>hi</p>");
+        out.insert_at_body_end("<script></script>");
+        assert_eq!(out.as_str(), "<p>hi</p><script></script>");
     }
 
     #[test]

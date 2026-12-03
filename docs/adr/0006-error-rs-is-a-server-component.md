@@ -14,3 +14,7 @@ We chose this because errors happen on the server, where the error value lives. 
 - Recovering from an error is a server round trip (`Retry` re-requests the segment), not a local state reset.
 - Panics in islands aren't caught by error.rs. A WASM trap makes every island inert while the server HTML keeps working (the JS loader logs it and shows it in the dev overlay).
 - Next developers have to unlearn `'use client'` in error files; the concept guide must call this out.
+
+## Amendment (2026-12-03)
+
+"A digest in prod" means while rendering a request in production. Outside a request, such as in a startup log, and in dev and tests, `Display` shows the full message. The digest is a hash of the error's message chain, so the same error gets the same digest across requests and restarts, as Next's does, and it is no secret. `Debug` shows the full chain.

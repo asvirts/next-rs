@@ -17,7 +17,6 @@ use crate::{Mode, Platform};
 #[derive(Debug)]
 pub(crate) struct RequestContext {
     pub platform: Platform,
-    #[allow(dead_code)] // read once dev and production behaviour differ
     pub mode: Mode,
 }
 
@@ -46,6 +45,27 @@ pub fn platform() -> Result<Platform, NoRequestContext> {
         .ok_or(NoRequestContext)
 }
 
+/// The environment variable `name`, read from the current request's Env
+/// Capability: `Ok(None)` when it isn't set. Outside a request this returns
+/// `Err(NoRequestContext)`; it never panics.
+pub fn env(name: &str) -> Result<Option<String>, NoRequestContext> {
+    CURRENT
+        .with(|c| c.borrow().as_ref().map(|ctx| ctx.platform.env().var(name)))
+        .ok_or(NoRequestContext)
+}
+
+/// Runs `fut` with `platform` installed ambiently, as though it were a request
+/// in `mode`: during every poll, [`platform`] returns it. Adapters don't need
+/// this, because [`AppService`](crate::AppService) installs the context for
+/// each request; it is for code that runs outside one, such as tests.
+pub fn with_platform<F: Future>(
+    platform: Platform,
+    mode: Mode,
+    fut: F,
+) -> impl Future<Output = F::Output> {
+    WithContext::new(Arc::new(RequestContext { platform, mode }), fut)
+}
+
 /// A future that runs with a request context installed during every poll.
 pub(crate) struct WithContext<F> {
     ctx: Arc<RequestContext>,
@@ -61,13 +81,18 @@ impl<F> WithContext<F> {
     }
 }
 
-/// Restores the previous context when a poll ends, even if it panics.
-struct Restore(Option<Arc<RequestContext>>);
+/// Restores the previous context when a poll ends, even if it panics: the
+/// request context, and whether `next::Error`'s `Display` is redacted.
+struct Restore {
+    context: Option<Arc<RequestContext>>,
+    redacted: bool,
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let previous = self.0.take();
+        let previous = self.context.take();
         CURRENT.with(|c| *c.borrow_mut() = previous);
+        next_view::__set_redacted(self.redacted);
     }
 }
 
@@ -76,7 +101,12 @@ impl<F: Future> Future for WithContext<F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let ctx = self.ctx.clone();
-        let _restore = Restore(CURRENT.with(|c| c.borrow_mut().replace(ctx)));
+        // In production, `{error}` shows only the error's digest (ADR-0006).
+        let redacted = next_view::__set_redacted(ctx.mode == Mode::Production);
+        let _restore = Restore {
+            context: CURRENT.with(|c| c.borrow_mut().replace(ctx)),
+            redacted,
+        };
         self.fut.as_mut().poll(cx)
     }
 }

@@ -13,12 +13,29 @@
 //!     rsx! { h1 { "Hello from next.rs" } }
 //! }
 //! ```
+//!
+//! A page, layout or component that can fail returns
+//! [`next::Result<impl View>`](Result) and uses `?` on any
+//! `std::error::Error`. An `Err` renders the framework's 500: the full error
+//! in dev and tests, and in production only a digest, with the full error
+//! logged next to it.
+//!
+//! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
+//! Every layout, the page and every async component in a request run
+//! concurrently inside the one request future, and the document is still
+//! written in order.
 
 #![warn(missing_docs)]
 
-pub use next_macros::rsx;
-pub use next_server::{App, AppService, Mode, NoRequestContext, Platform, platform};
-pub use next_view::{Children, View};
+mod link;
+
+pub use link::Link;
+pub use next_macros::{component, rsx};
+pub use next_server::{
+    App, AppService, Href, IntoHref, Mode, NoRequestContext, NotFound, Platform, Redirect, env,
+    platform,
+};
+pub use next_view::{AnyView, Children, Error, Result, View};
 
 /// The HTML writer and view types that `rsx!` expands to.
 pub mod view {
@@ -34,8 +51,9 @@ pub mod server {
 /// Includes the routes `next_build::routes()` generated from `app/`. Call it
 /// once, in the app's lib.rs.
 ///
-/// It declares a module for each route file and the app's entry point, which
-/// the Adapters' generated entry crates and `next_test::app!()` call.
+/// It declares a module for each `.rs` file under `app/`, the app's `Route`
+/// enum with a variant per page, and the app's entry point, which the
+/// Adapters' generated entry crates and `next_test::app!()` call.
 #[macro_export]
 macro_rules! app {
     () => {

@@ -1,0 +1,70 @@
+//! The built-in 500 through the real `cargo next` binary, on the `errors`
+//! fixture that `TestApp` also drives: production shows a digest and logs the
+//! full error next to it, and dev shows the full error.
+
+mod common;
+
+use common::{Dev, Start, dev_script, fixture, get};
+
+/// The failing page's error, as its source chain.
+const ERROR: &str = "couldn't load the dashboard";
+const CAUSE: &str = "the database refused the connection";
+
+/// The digest a production 500 shows, from its `Digest: ` line.
+fn digest(body: &str) -> String {
+    let (_, rest) = body
+        .split_once("Digest: ")
+        .unwrap_or_else(|| panic!("no digest in:\n{body}"));
+    let digest: String = rest
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    assert!(!digest.is_empty(), "an empty digest in:\n{body}");
+    digest
+}
+
+#[test]
+fn start_serves_a_digest_and_logs_the_full_error_next_to_it() {
+    let mut server = Start::run(&fixture("errors"));
+    let (head, body) = get(server.port, "/failing");
+    let (caught_head, caught) = get(server.port, "/caught");
+    let (status, log) = server.stop();
+    assert!(status.success(), "start exited with {status}:\n{log}");
+
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(!body.contains(ERROR) && !body.contains(CAUSE), "{body}");
+    let digest = digest(&body);
+
+    let line = log
+        .lines()
+        .find(|line| line.contains(&digest))
+        .unwrap_or_else(|| panic!("the log doesn't mention digest {digest}:\n{log}"));
+    assert!(
+        line.contains(&format!("{ERROR}: {CAUSE}")),
+        "the log line for digest {digest} lacks the full error:\n{line}"
+    );
+
+    // A page that prints an error with `{error}` shows only its digest, the
+    // same one the 500 showed for the same error.
+    assert!(caught_head.starts_with("HTTP/1.1 200"), "{caught_head}");
+    assert!(
+        caught.contains(&format!(r#"<p id="caught">{digest}</p>"#)),
+        "{caught}"
+    );
+    assert!(
+        !caught.contains(ERROR) && !caught.contains(CAUSE),
+        "{caught}"
+    );
+}
+
+#[test]
+fn dev_shows_the_full_error() {
+    let dev = Dev::start(&fixture("errors"));
+    let (head, body) = get(dev.port, "/failing");
+
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(body.contains(ERROR) && body.contains(CAUSE), "{body}");
+    assert!(!body.contains("Digest: "), "{body}");
+    // The tab reloads once a fix is built.
+    assert!(body.contains(&format!("{}</body>", dev_script())), "{body}");
+}

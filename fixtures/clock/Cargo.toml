@@ -1,0 +1,17 @@
+[package]
+name = "fixture-clock"
+description = "A fixture app whose page prints the Platform Clock's time, for the Test Platform's tests."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+next-test.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

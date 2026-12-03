@@ -11,9 +11,33 @@
 mod body;
 mod capability;
 mod context;
+pub mod dev;
+pub mod env_files;
+mod failure;
+mod manifest;
+mod outcome;
+mod public;
+mod responses;
+mod route;
+mod route_files;
+mod router;
 mod service;
 
 pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
-pub use context::{NoRequestContext, platform};
-pub use service::{App, AppService, Mode, ResponseFuture, RouteDef};
+pub use context::{NoRequestContext, env, platform, with_platform};
+pub use manifest::Manifest;
+pub use outcome::{NotFound, Redirect};
+pub use public::file_in_folder;
+pub use route::{Href, IntoHref, IntoPath};
+pub use router::Page;
+pub use service::{App, AppService, Mode, ResponseFuture};
+
+/// What the code `next_build::routes()` generates calls. Not for app code.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::route::{href, segments, write_path};
+    pub use crate::route_files::{LayoutFn, PageFn, WithParams, WithoutParams};
+    pub use crate::{__layout_fn as layout_fn, __page_fn as page_fn};
+    pub use next_view::{AnyView, Children};
+}

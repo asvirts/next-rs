@@ -1,0 +1,253 @@
+//! Routing mistakes fail `cargo next build` with an error that names the
+//! files involved (ADR-0004), through the real binary against a generated
+//! app that each test breaks in one way.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{cargo_next, new_app};
+
+const PAGE: &str =
+    "use next::{View, rsx};\n\npub fn page() -> impl View {\n    rsx! { h1 { \"Page\" } }\n}\n";
+
+/// A new app called `name` in `parent`, with a page at each of `pages`
+/// (paths under the app's folder, such as `app/about/page.rs`).
+fn app_with_pages(parent: &Path, name: &str, pages: &[&str]) -> PathBuf {
+    let app = new_app(parent, name);
+    for page in pages {
+        write(&app, page, PAGE);
+    }
+    app
+}
+
+fn write(app: &Path, file: &str, contents: &str) {
+    let path = app.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+/// Runs `cargo next build` in `app`, checks that it fails, and returns what
+/// it wrote to stderr.
+fn build_fails(app: &Path) -> String {
+    let out = cargo_next(app, &["build"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "the build succeeded:\n{stderr}");
+    stderr
+}
+
+/// The first line of `stderr` that contains `needle`.
+fn error_line<'a>(stderr: &'a str, needle: &str) -> &'a str {
+    stderr
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with `{needle}` in:\n{stderr}"))
+}
+
+/// `file` (written with `/`) as the platform writes paths.
+fn native(file: &str) -> String {
+    file.split('/')
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Asserts that `line` names each of `files`.
+fn names_files(line: &str, files: &[&str]) {
+    for file in files {
+        assert!(
+            line.contains(&native(file)),
+            "`{file}` not named in: {line}"
+        );
+    }
+}
+
+#[test]
+fn two_pages_whose_route_variants_collide_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = ["app/blog-post/page.rs", "app/blog/post/page.rs"];
+    let app = app_with_pages(tmp.path(), "variants", &pages);
+
+    let stderr = build_fails(&app);
+    names_files(error_line(&stderr, "both become `Route::BlogPost`"), &pages);
+}
+
+#[test]
+fn folder_names_that_clean_up_to_one_module_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(
+        tmp.path(),
+        "modules",
+        &["app/about-us/page.rs", "app/about_us/page.rs"],
+    );
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "both become the module `about_us`"),
+        &["app/about-us", "app/about_us"],
+    );
+}
+
+#[test]
+fn sibling_dynamic_folders_with_different_names_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = ["app/blog/[id]/page.rs", "app/blog/[slug]/page.rs"];
+    let app = app_with_pages(tmp.path(), "siblings", &pages);
+
+    let stderr = build_fails(&app);
+    let line = error_line(&stderr, "different param names");
+    names_files(line, &pages);
+    assert!(line.contains("`[id]` and `[slug]`"), "{line}");
+}
+
+#[test]
+fn a_repeated_param_name_fails_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "repeated", &["app/[id]/edit/[id]/page.rs"]);
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "repeats the param `id`"),
+        &["app/[id]/edit/[id]"],
+    );
+}
+
+#[test]
+fn two_route_groups_serving_one_url_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = ["app/(shop)/about/page.rs", "app/(team)/about/page.rs"];
+    let app = app_with_pages(tmp.path(), "groups", &pages);
+
+    let stderr = build_fails(&app);
+    names_files(error_line(&stderr, "both serve `/about`"), &pages);
+}
+
+#[test]
+fn a_page_beside_an_optional_catch_all_fails_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = ["app/docs/page.rs", "app/docs/[[...rest]]/page.rs"];
+    let app = app_with_pages(tmp.path(), "optional", &pages);
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "the same specificity as an optional catch-all"),
+        &pages,
+    );
+}
+
+#[test]
+fn a_page_with_no_root_layout_fails_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "nolayout");
+    std::fs::remove_file(app.join("app/layout.rs")).unwrap();
+
+    let stderr = build_fails(&app);
+    names_files(error_line(&stderr, "missing root layout"), &["app/page.rs"]);
+}
+
+#[test]
+fn a_page_and_a_public_file_at_the_same_url_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "clash", &["app/about/page.rs"]);
+    write(&app, "public/about", "a file, not a page");
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "both serve `/about`"),
+        &["app/about/page.rs", "public/about"],
+    );
+}
+
+#[test]
+fn parallel_and_intercepting_route_folders_are_not_supported_in_v0_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folders = [
+        "app/@modal",
+        "app/(.)photo",
+        "app/feed/(..)photo",
+        "app/feed/(..)(..)login",
+        "app/(...)share",
+    ];
+    let pages: Vec<String> = folders.iter().map(|f| format!("{f}/page.rs")).collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let app = app_with_pages(tmp.path(), "slots", &pages);
+    // A private folder isn't routed, so anything goes inside it.
+    write(&app, "app/_lib/@x/helper.rs", "");
+
+    let stderr = build_fails(&app);
+    for folder in folders {
+        let line = error_line(&stderr, &native(folder));
+        assert!(line.contains("not supported in v0.1"), "{line}");
+    }
+    assert!(!stderr.contains(&native("app/_lib/@x")), "{stderr}");
+}
+
+#[test]
+fn route_files_of_later_milestones_are_not_supported_yet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "later");
+    let files = [
+        "app/loading.rs",
+        "app/error.rs",
+        "app/not_found.rs",
+        "app/global_error.rs",
+        "app/template.rs",
+        "app/blog/default.rs",
+        "app/blog/forbidden.rs",
+        "app/blog/unauthorized.rs",
+        "app/api/route.rs",
+        "middleware.rs",
+        "instrumentation.rs",
+    ];
+    for file in files {
+        write(&app, file, "");
+    }
+    // A private folder isn't routed, so its files are plain modules.
+    write(&app, "app/_lib/loading.rs", "");
+
+    let stderr = build_fails(&app);
+    for file in files {
+        let line = error_line(&stderr, &native(file));
+        assert!(line.contains("not supported yet"), "{line}");
+    }
+    assert!(!stderr.contains(&native("app/_lib/loading.rs")), "{stderr}");
+}
+
+#[test]
+fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_it_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "signatures");
+    write(
+        &app,
+        "app/blog/[slug]/page.rs",
+        "use next::{View, rsx};\n\npub fn page(slug: u32) -> impl View {\n    rsx! { h1 { {slug} } }\n}\n",
+    );
+    write(
+        &app,
+        "app/blog/layout.rs",
+        "use next::{View, rsx};\n\npub fn layout() -> impl View {\n    rsx! { main {} }\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "has a `page` fn next.rs can't call"),
+        &["app/blog/[slug]/page.rs"],
+    );
+    names_files(
+        error_line(&stderr, "has a `layout` fn next.rs can't call"),
+        &["app/blog/layout.rs"],
+    );
+    for signature in [
+        "pub fn page() -> impl View",
+        "pub fn page(params: Params) -> impl View",
+        "pub fn layout(children: Children) -> impl View",
+        "pub fn layout(params: Params, children: Children) -> impl View",
+        "a page that can fail returns `next::Result<impl View>` instead",
+        "a layout that can fail returns `next::Result<impl View>` instead",
+    ] {
+        assert!(
+            stderr.contains(signature),
+            "`{signature}` not in:\n{stderr}"
+        );
+    }
+}
