@@ -46,6 +46,15 @@ pub fn platform() -> Result<Platform, NoRequestContext> {
         .ok_or(NoRequestContext)
 }
 
+/// The environment variable `name`, read from the current request's Env
+/// Capability: `Ok(None)` when it isn't set. Outside a request this returns
+/// `Err(NoRequestContext)`; it never panics.
+pub fn env(name: &str) -> Result<Option<String>, NoRequestContext> {
+    CURRENT
+        .with(|c| c.borrow().as_ref().map(|ctx| ctx.platform.env().var(name)))
+        .ok_or(NoRequestContext)
+}
+
 /// Runs `fut` with `platform` installed ambiently, as though it were a request
 /// in `mode`: during every poll, [`platform`] returns it. Adapters don't need
 /// this, because [`AppService`](crate::AppService) installs the context for

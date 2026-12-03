@@ -210,6 +210,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotenvy"
+version = "0.15.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,6 +278,16 @@ name = "fixture-clock"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "next",
+ "next-build",
+ "next-test",
+ "tokio",
+]
+
+[[package]]
+name = "fixture-env"
+version = "0.0.0"
+dependencies = [
  "next",
  "next-build",
  "next-test",
@@ -673,6 +689,7 @@ name = "next-test"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "dotenvy",
  "ego-tree",
  "http",
  "http-body-util",
