@@ -9,7 +9,10 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Dev, EventStream, add_public_files, assert_serves_public_files, get, new_app};
+use common::{
+    CLIENT_PATH, Dev, EVENTS_PATH, EventStream, add_public_files, assert_serves_public_files,
+    dev_script, get, new_app,
+};
 
 /// The time between the saves of a burst: long enough for each to arrive as
 /// its own file event, well inside the debounce window.
@@ -36,25 +39,25 @@ fn editing_the_home_page_reloads_open_tabs_with_the_new_html() {
     // Documents from `dev` load the dev script at the end of `body`, and the
     // proxy serves it.
     let (_, body) = get(dev.port, "/");
-    let script = r#"<script src="/_next/dev/client.js"></script></body>"#;
-    assert!(body.contains(script), "{body}");
-    let (head, js) = get(dev.port, "/_next/dev/client.js");
+    let script = format!("{}</body>", dev_script());
+    assert!(body.contains(&script), "{body}");
+    let (head, js) = get(dev.port, CLIENT_PATH);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(
         head.to_ascii_lowercase()
             .contains("content-type: text/javascript"),
         "{head}"
     );
-    assert!(js.contains("/_next/dev/events"), "{js}");
+    assert!(js.contains(EVENTS_PATH), "{js}");
 
-    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
     write_home_page(&app, "Edited");
     assert!(tab.next().starts_with("event: reload\n"));
 
     let (head, body) = get(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains("<h1>Edited</h1>"), "{body}");
-    assert!(body.contains(script), "{body}");
+    assert!(body.contains(&script), "{body}");
 }
 
 #[test]
@@ -62,7 +65,7 @@ fn a_burst_of_saves_makes_one_rebuild() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "burst");
     let dev = Dev::start(&app);
-    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     // Saves a few milliseconds apart, as an editor's "save all" or a
     // formatter makes them. This spaces the input; it waits on nothing.
@@ -100,7 +103,7 @@ fn a_save_during_a_build_cancels_it_and_the_newest_content_wins() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "cancel");
     let dev = Dev::start(&app);
-    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     write_home_page(&app, "Older");
     dev.wait_for_line(|l| l.contains("Compiling"));
@@ -126,7 +129,7 @@ fn public_files_are_served_live_and_an_edit_reloads_without_a_build() {
     let dev = Dev::start(&app);
     assert_serves_public_files(dev.port, "User-agent: *\n");
 
-    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
     std::fs::write(app.join("public/robots.txt"), "User-agent: edited\n").unwrap();
     // A rebuild would print "Compiling" before its reload; a `public/` change
     // only reloads.

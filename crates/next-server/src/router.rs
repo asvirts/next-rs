@@ -5,11 +5,7 @@ use http::{Method, Response, StatusCode, Uri};
 use next_view::{Children, Html, Render, View as _, ViewFn};
 
 use crate::outcome::{self, Outcome};
-use crate::{App, Body, Files, Mode, failure, public, responses};
-
-/// The script `cargo next dev` serves, which reloads the page when the app is
-/// rebuilt. Only documents from the dev entry load it.
-const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
+use crate::{App, Body, Files, Mode, dev, failure, public, responses};
 
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
@@ -108,7 +104,7 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
     };
     // The dev script reloads an error page too, once the fix is built.
     if mode == Mode::Development {
-        out.insert_at_body_end(DEV_SCRIPT);
+        out.insert_at_body_end(&dev::script_tag());
     }
     responses::document(status, out.into_string())
 }

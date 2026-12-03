@@ -7,7 +7,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Dev, EventStream, get, new_app};
+use common::{Dev, EVENTS_PATH, EventStream, get, new_app};
 
 /// A home page that prints `GREETING` and `REAL_VAR`.
 fn write_env_page(app: &Path) {
@@ -82,7 +82,7 @@ fn dev_loads_development_env_files_and_restarts_without_a_build_when_one_changes
 
     // Each change below is one file operation, so it makes one restart and
     // one reload.
-    let tab = EventStream::open(dev.port, "/_next/dev/events");
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     // Lower files fill in what higher ones leave out.
     std::fs::remove_file(app.join(".env.development.local")).unwrap();

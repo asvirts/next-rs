@@ -9,10 +9,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{Dev, EventStream, get, get_document, new_app};
-
-const EVENTS: &str = "/_next/dev/events";
-const DEV_SCRIPT: &str = r#"<script src="/_next/dev/client.js"></script>"#;
+use common::{Dev, EVENTS_PATH, EventStream, dev_script, get, get_document, new_app};
 
 /// The page `cargo next new` generates, with `text` in its heading.
 fn write_home_page(app: &Path, text: &str) {
@@ -36,7 +33,7 @@ fn a_type_error_shows_the_overlay_until_the_page_is_fixed() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "type-error");
     let dev = Dev::start(&app);
-    let tab = EventStream::open(dev.port, EVENTS);
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     // Line 4, so the overlay has a line to point at.
     std::fs::write(
@@ -60,7 +57,7 @@ fn a_type_error_shows_the_overlay_until_the_page_is_fixed() {
     assert!(body.contains("mismatched types"), "{body}");
     assert!(body.contains("app/page.rs:4:"), "{body}");
     // The overlay listens for the next good build.
-    assert!(body.contains(DEV_SCRIPT), "{body}");
+    assert!(body.contains(&dev_script()), "{body}");
 
     // A request for anything but a document gets the errors as text.
     let (head, body) = get(dev.port, "/");
@@ -85,7 +82,7 @@ fn a_route_codegen_error_from_build_rs_shows_in_the_overlay() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "codegen-error");
     let dev = Dev::start(&app);
-    let tab = EventStream::open(dev.port, EVENTS);
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     // A Route group adds nothing to the URL, so this page also serves `/`.
     let group = app.join("app/(shop)");
@@ -101,7 +98,7 @@ fn a_route_codegen_error_from_build_rs_shows_in_the_overlay() {
     );
     // Only the build script's error, not cargo's report around it.
     assert!(!body.contains("--- stdout"), "{body}");
-    assert!(body.contains(DEV_SCRIPT), "{body}");
+    assert!(body.contains(&dev_script()), "{body}");
 
     std::fs::remove_dir_all(&group).unwrap();
     assert_reload(&tab);
@@ -119,7 +116,7 @@ fn a_server_that_panics_on_startup_shows_its_exit_status_and_panic_in_the_overla
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "startup-panic");
     let dev = Dev::start(&app);
-    let tab = EventStream::open(dev.port, EVENTS);
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
 
     let lib = app.join("src/lib.rs");
     let good_lib = std::fs::read_to_string(&lib).unwrap();
@@ -151,7 +148,7 @@ fn a_server_that_panics_on_startup_shows_its_exit_status_and_panic_in_the_overla
     assert!(head.starts_with("HTTP/1.1 500"), "{head}");
     assert!(body.contains("exit status: 101"), "{body}");
     assert!(body.contains("DATABASE_URL is not set"), "{body}");
-    assert!(body.contains(DEV_SCRIPT), "{body}");
+    assert!(body.contains(&dev_script()), "{body}");
 
     std::fs::write(&lib, good_lib).unwrap();
     write_home_page(&app, "Started");

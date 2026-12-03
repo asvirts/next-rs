@@ -177,8 +177,9 @@ impl Overlay {
         }
     }
 
-    /// The overlay as a document, loading the dev script from `client_path`.
-    pub fn html(&self, client_path: &str) -> String {
+    /// The overlay as a document. It loads the dev script, so the tab
+    /// reloads once a later build succeeds.
+    pub fn html(&self) -> String {
         let mut sections = String::new();
         for error in &self.errors {
             sections.push_str("<section>");
@@ -198,10 +199,10 @@ impl Overlay {
              <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
              <title>{title} · next.rs</title><style>{STYLE}</style></head>\
              <body><main><h1>{title}</h1><p>{summary}</p>{sections}</main>\
-             <script src=\"{client}\"></script></body></html>",
+             {script}</body></html>",
             title = escape(self.title),
             summary = escape(&self.summary),
-            client = escape(client_path),
+            script = next_server::dev::script_tag(),
         )
     }
 

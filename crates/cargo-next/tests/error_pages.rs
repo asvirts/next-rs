@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Dev, Start, fixture, get};
+use common::{Dev, Start, dev_script, fixture, get};
 
 /// The failing page's error, as its source chain.
 const ERROR: &str = "couldn't load the dashboard";
@@ -53,8 +53,5 @@ fn dev_shows_the_full_error() {
     assert!(body.contains(ERROR) && body.contains(CAUSE), "{body}");
     assert!(!body.contains("Digest: "), "{body}");
     // The tab reloads once a fix is built.
-    assert!(
-        body.contains(r#"<script src="/_next/dev/client.js"></script></body>"#),
-        "{body}"
-    );
+    assert!(body.contains(&format!("{}</body>", dev_script())), "{body}");
 }

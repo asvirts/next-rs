@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Dev, Start, fixture, get, header};
+use common::{Dev, Start, dev_script, fixture, get, header};
 
 #[test]
 fn start_answers_not_found_and_redirects_without_logging_a_failure() {
@@ -48,10 +48,7 @@ fn dev_answers_not_found_with_the_404_and_the_reload_script() {
     assert!(head.starts_with("HTTP/1.1 404"), "{head}");
     assert!(body.contains("<h1>404</h1>"), "{body}");
     // The tab reloads once the page exists.
-    assert!(
-        body.contains(r#"<script src="/_next/dev/client.js"></script></body>"#),
-        "{body}"
-    );
+    assert!(body.contains(&format!("{}</body>", dev_script())), "{body}");
     assert!(redirect_head.starts_with("HTTP/1.1 307"), "{redirect_head}");
     assert_eq!(
         header(&redirect_head, "location"),

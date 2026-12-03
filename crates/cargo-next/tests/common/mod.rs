@@ -1,6 +1,6 @@
 //! Helpers for running the real `cargo next` binary against generated apps.
 
-#![allow(dead_code)] // Each test file uses only some of these.
+#![allow(dead_code, unused_imports)] // Each test file uses only some of these.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
@@ -9,6 +9,14 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+pub use next_server::dev::{CLIENT_PATH, EVENTS_PATH};
+
+/// The tag that loads the dev script, which every document `cargo next dev`
+/// serves ends its `body` with.
+pub fn dev_script() -> String {
+    next_server::dev::script_tag()
+}
 
 /// Generous, because the first run compiles hyper, tokio and the app.
 pub const BUILD_TIMEOUT: Duration = Duration::from_secs(600);

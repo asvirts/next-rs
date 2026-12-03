@@ -36,6 +36,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use next_server::dev::{CLIENT_PATH, EVENTS_PATH};
+
 use crate::env::{self, Mode};
 use crate::overlay::{Crash, Overlay};
 use crate::project::{Entry, Project};
@@ -57,10 +59,6 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 /// before it is killed.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Where the proxy serves the dev script. The dev entry's documents load it
-/// (`next-server` writes the tag).
-const CLIENT_PATH: &str = "/_next/dev/client.js";
-
 /// How many of a child server's last output lines the overlay shows when it
 /// crashes.
 const OUTPUT_LINES: usize = 50;
@@ -68,12 +66,14 @@ const OUTPUT_LINES: usize = 50;
 /// How long a crashed child server's output has to drain into the overlay.
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Where the proxy serves the SSE stream the dev script listens to.
-const EVENTS_PATH: &str = "/_next/dev/events";
-
-/// The dev script: reload the page when the app has been rebuilt.
-const CLIENT_SCRIPT: &str = "// cargo next dev: reload the page when the app has been rebuilt.\n\
-    new EventSource(\"/_next/dev/events\").addEventListener(\"reload\", () => location.reload());\n";
+/// The dev script, served at [`CLIENT_PATH`]: reload the page when the app
+/// has been rebuilt.
+fn client_script() -> String {
+    format!(
+        "// cargo next dev: reload the page when the app has been rebuilt.\n\
+         new EventSource({EVENTS_PATH:?}).addEventListener(\"reload\", () => location.reload());\n"
+    )
+}
 
 pub fn run(port: u16) -> Result<()> {
     let project = Project::discover()?;
@@ -584,7 +584,7 @@ impl Proxy {
     async fn handle(self, req: Request<Incoming>) -> Result<Response<ProxyBody>, Infallible> {
         Ok(match req.uri().path() {
             CLIENT_PATH => {
-                let mut res = full_response(StatusCode::OK, CLIENT_SCRIPT);
+                let mut res = full_response(StatusCode::OK, client_script());
                 let headers = res.headers_mut();
                 headers.insert(
                     header::CONTENT_TYPE,
@@ -710,7 +710,7 @@ fn is_document_request<B>(req: &Request<B>) -> bool {
 /// 500, as Next's dev server answers a page that fails to compile.
 fn overlay_response(overlay: &Overlay, document: bool) -> Response<ProxyBody> {
     let (body, content_type) = if document {
-        (overlay.html(CLIENT_PATH), "text/html; charset=utf-8")
+        (overlay.html(), "text/html; charset=utf-8")
     } else {
         (overlay.text(), "text/plain; charset=utf-8")
     };

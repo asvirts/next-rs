@@ -11,6 +11,7 @@
 mod body;
 mod capability;
 mod context;
+pub mod dev;
 pub mod env_files;
 mod failure;
 mod manifest;
