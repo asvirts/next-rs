@@ -14,6 +14,13 @@ pub(crate) enum Kind {
     Group,
     /// `_lib`, or any folder inside one: compiled, never routed (#14).
     Private,
+    /// A dynamic Segment, which holds a param.
+    Param(ParamKind),
+}
+
+/// The kinds of dynamic Segment, each of which holds a param.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamKind {
     /// `[slug]`: one URL segment, any value.
     Dynamic,
     /// `[...rest]`: one or more URL segments.
@@ -105,11 +112,11 @@ fn kind_of(name: &str) -> Kind {
     } else if name.starts_with('_') {
         Kind::Private
     } else if name.starts_with("[[...") && name.ends_with("]]") {
-        Kind::OptionalCatchAll
+        Kind::Param(ParamKind::OptionalCatchAll)
     } else if name.starts_with("[...") && name.ends_with(']') {
-        Kind::CatchAll
+        Kind::Param(ParamKind::CatchAll)
     } else if name.starts_with('[') && name.ends_with(']') {
-        Kind::Dynamic
+        Kind::Param(ParamKind::Dynamic)
     } else {
         Kind::Static
     }

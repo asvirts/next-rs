@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::names;
 use crate::public::PublicFile;
-use crate::scan::{Folder, Kind};
+use crate::scan::{Folder, Kind, ParamKind};
+
+mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
@@ -30,28 +32,25 @@ struct Param {
     folder: String,
     /// The field's name, such as `rest`.
     field: String,
-    kind: Kind,
+    kind: ParamKind,
 }
 
 impl Param {
-    /// The param a folder of `kind` named `folder` holds, if it holds one.
-    fn of(folder: &Folder) -> Result<Option<Self>, String> {
-        if !matches!(
-            folder.kind,
-            Kind::Dynamic | Kind::CatchAll | Kind::OptionalCatchAll
-        ) {
-            return Ok(None);
-        }
+    /// The param of `folder`, a dynamic Segment of `kind`.
+    fn new(folder: &Folder, kind: ParamKind) -> Result<Self, String> {
         let field = names::module(&folder.name).ok_or_else(|| unnamable(&folder.path))?;
-        Ok(Some(Self {
+        Ok(Self {
             folder: folder.name.clone(),
             field,
-            kind: folder.kind,
-        }))
+            kind,
+        })
     }
 
     fn is_catch_all(&self) -> bool {
-        matches!(self.kind, Kind::CatchAll | Kind::OptionalCatchAll)
+        match self.kind {
+            ParamKind::Dynamic => false,
+            ParamKind::CatchAll | ParamKind::OptionalCatchAll => true,
+        }
     }
 
     /// The field's type: one segment's value, or a catch-all's list of them.
@@ -79,9 +78,9 @@ impl Segment {
         match self {
             Self::Static(name) => (0, name),
             Self::Param(param) => match param.kind {
-                Kind::CatchAll => (2, ""),
-                Kind::OptionalCatchAll => (3, ""),
-                _ => (1, ""),
+                ParamKind::Dynamic => (1, ""),
+                ParamKind::CatchAll => (2, ""),
+                ParamKind::OptionalCatchAll => (3, ""),
             },
         }
     }
@@ -131,9 +130,9 @@ pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, S
         let b = b.segments.iter().map(Segment::rank);
         a.cmp(b)
     });
-    check_siblings(&pages)?;
-    check_variants(&pages)?;
-    check_public(&pages, public)?;
+    checks::check_siblings(&pages)?;
+    checks::check_variants(&pages)?;
+    checks::check_public(&pages, public)?;
 
     write_route(&pages, base, &mut code);
     write_app(&pages, &mut code);
@@ -142,13 +141,14 @@ pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, S
 
 /// Declares `folder` as `pub mod name { .. }`, with a `#[path]` module for
 /// each of its `.rs` files and a nested module for each sub-folder.
-/// Every routed folder also gets its Segment's `Params`: `params` are those of
-/// the Segments above it. Paths in messages are relative to `base`.
+/// Every routed folder also gets its Segment's `Params`, built from
+/// `segments`, the Segments above it. Paths in messages are relative to
+/// `base`.
 fn write_modules(
     folder: &Folder,
     name: &str,
     depth: usize,
-    params: &[Segment],
+    segments: &[Segment],
     base: &Path,
     code: &mut String,
 ) -> Result<(), String> {
@@ -164,15 +164,11 @@ fn write_modules(
     }
     writeln!(code, "{indent}pub mod {name} {{").unwrap();
 
-    let mut segments = params.to_vec();
+    let mut segments = segments.to_vec();
     match folder.kind {
-        Kind::Private => {}
+        Kind::Root | Kind::Group | Kind::Private => {}
         Kind::Static => segments.push(Segment::Static(folder.name.clone())),
-        _ => {
-            if let Some(param) = Param::of(folder)? {
-                segments.push(Segment::Param(param));
-            }
-        }
+        Kind::Param(kind) => segments.push(Segment::Param(Param::new(folder, kind)?)),
     }
     if folder.kind != Kind::Private {
         write_params(&segments, &inner, code);
@@ -243,8 +239,8 @@ fn collect_pages(
         Kind::Private => return Ok(()),
         Kind::Static => segments.push(Segment::Static(folder.name.clone())),
         Kind::Root | Kind::Group => {}
-        Kind::Dynamic | Kind::CatchAll | Kind::OptionalCatchAll => {
-            let param = Param::of(folder)?.expect("a dynamic folder holds a param");
+        Kind::Param(kind) => {
+            let param = Param::new(folder, kind)?;
             if params(&segments).any(|p| p.field == param.field) {
                 return Err(format!(
                     "{} repeats the param `{}` of a folder above it; rename one of them",
@@ -304,139 +300,6 @@ fn collect_pages(
         let child_module = names::module(&child.name).ok_or_else(|| unnamable(&child.path))?;
         let child_module = child_path(module, &child_module);
         collect_pages(child, &segments, &child_module, &layouts, pages)?;
-    }
-    Ok(())
-}
-
-/// Copied from Next: at any one place in the URL, the dynamic Segments of
-/// different pages must agree. `[a]` beside `[b]` (or `[...a]` beside
-/// `[...b]`) would make the param's name depend on which page matched;
-/// `[...a]` beside `[[...b]]` match the same URLs; and a page beside
-/// `[[...x]]` serves the URL that `[[...x]]` also matches with no segments.
-fn check_siblings(pages: &[Page]) -> Result<(), String> {
-    /// The first page found under each kind of dynamic Segment at one place.
-    #[derive(Default)]
-    struct Place<'a> {
-        dynamic: Option<(&'a Param, &'a Page)>,
-        catch_all: Option<(&'a Param, &'a Page)>,
-        optional: Option<(&'a Param, &'a Page)>,
-    }
-
-    // Keyed by the URL above the place, as written on disk: once two pages
-    // agree on every Segment above, they're at the same place.
-    let mut places: BTreeMap<String, Place> = BTreeMap::new();
-    for page in pages {
-        for (i, segment) in page.segments.iter().enumerate() {
-            let Segment::Param(param) = segment else {
-                continue;
-            };
-            let place = places.entry(pattern(&page.segments[..i])).or_default();
-            let slot = match param.kind {
-                Kind::CatchAll => &mut place.catch_all,
-                Kind::OptionalCatchAll => &mut place.optional,
-                _ => &mut place.dynamic,
-            };
-            match slot {
-                Some((other, other_page)) if other.folder != param.folder => {
-                    return Err(format!(
-                        "{} and {} use different param names (`{}` and `{}`) for the same \
-                         dynamic Segment of `{}`; give both folders the same name",
-                        other_page.file.display(),
-                        page.file.display(),
-                        other.folder,
-                        param.folder,
-                        pattern(&page.segments[..=i]),
-                    ));
-                }
-                Some(_) => {}
-                None => *slot = Some((param, page)),
-            }
-        }
-    }
-
-    for (above, place) in &places {
-        if let (Some((required, a)), Some((optional, b))) = (place.catch_all, place.optional) {
-            return Err(format!(
-                "{} and {} put a catch-all (`{}`) and an optional catch-all (`{}`) at the \
-                 same place under `{above}`, which match the same URLs; keep one of them",
-                a.file.display(),
-                b.file.display(),
-                required.folder,
-                optional.folder,
-            ));
-        }
-        if let Some((optional, b)) = place.optional
-            && let Some(a) = pages.iter().find(|p| &pattern(&p.segments) == above)
-        {
-            return Err(format!(
-                "{} and {} both serve `{above}`: a page can't have the same specificity as \
-                 an optional catch-all (`{}`), which also matches with no segments; remove \
-                 the page or make the folder a catch-all (`[...{}]`)",
-                a.file.display(),
-                b.file.display(),
-                optional.folder,
-                optional.field,
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Two pages that derive the same `Route` variant can't both exist; neither
-/// can two pages at the same URL.
-fn check_variants(pages: &[Page]) -> Result<(), String> {
-    let mut seen: BTreeMap<&str, &Page> = BTreeMap::new();
-    for page in pages {
-        if let Some(other) = seen.insert(&page.variant, page) {
-            let url = pattern(&page.segments);
-            return Err(if url == pattern(&other.segments) {
-                format!(
-                    "{} and {} both serve `{url}`; Route groups add nothing to the URL, \
-                     so move or remove one of them",
-                    other.file.display(),
-                    page.file.display()
-                )
-            } else {
-                format!(
-                    "{} and {} both become `Route::{}`; rename a folder so their names differ",
-                    other.file.display(),
-                    page.file.display(),
-                    page.variant
-                )
-            });
-        }
-    }
-    Ok(())
-}
-
-/// A page and a `public/` file at the same URL can't both exist, as in Next:
-/// which one a visitor got would depend on the order the server checks them.
-/// Only a page with no dynamic Segment has a single URL a file could share.
-fn check_public(pages: &[Page], public: &[PublicFile]) -> Result<(), String> {
-    for page in pages {
-        let Some(names) = page
-            .segments
-            .iter()
-            .map(|s| match s {
-                Segment::Static(name) => Some(name),
-                Segment::Param(_) => None,
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
-        if let Some(file) = public
-            .iter()
-            .find(|f| f.segments.iter().eq(names.iter().copied()))
-        {
-            return Err(format!(
-                "{} and {} both serve `{}`; a page and a `public/` file can't share a URL, \
-                 so rename or remove one of them",
-                page.file.display(),
-                file.path.display(),
-                pattern(&page.segments)
-            ));
-        }
     }
     Ok(())
 }
@@ -512,7 +375,7 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
                 Segment::Static(name) => pattern.push(format!("{name:?}")),
                 Segment::Param(param) if param.is_catch_all() => {
                     pattern.push(format!("{} @ ..", param.field));
-                    if param.kind == Kind::CatchAll {
+                    if param.kind == ParamKind::CatchAll {
                         guard = format!(" if !{}.is_empty()", param.field);
                     }
                 }
@@ -730,11 +593,11 @@ fn pattern(segments: &[Segment]) -> String {
 
 fn field_doc(param: &Param) -> String {
     match param.kind {
-        Kind::CatchAll => format!("The segments `{}` matched: one or more.", param.folder),
-        Kind::OptionalCatchAll => {
+        ParamKind::Dynamic => format!("The segment `{}` matched.", param.folder),
+        ParamKind::CatchAll => format!("The segments `{}` matched: one or more.", param.folder),
+        ParamKind::OptionalCatchAll => {
             format!("The segments `{}` matched: possibly none.", param.folder)
         }
-        _ => format!("The segment `{}` matched.", param.folder),
     }
 }
 
@@ -759,7 +622,7 @@ fn path_str(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    fn param(kind: Kind) -> Segment {
+    fn param(kind: ParamKind) -> Segment {
         Segment::Param(Param {
             folder: "[x]".to_owned(),
             field: "x".to_owned(),
@@ -774,9 +637,9 @@ mod tests {
         let ranked = [
             Segment::Static("a".to_owned()),
             Segment::Static("b".to_owned()),
-            param(Kind::Dynamic),
-            param(Kind::CatchAll),
-            param(Kind::OptionalCatchAll),
+            param(ParamKind::Dynamic),
+            param(ParamKind::CatchAll),
+            param(ParamKind::OptionalCatchAll),
         ];
         assert!(ranked.windows(2).all(|w| w[0].rank() < w[1].rank()));
     }
