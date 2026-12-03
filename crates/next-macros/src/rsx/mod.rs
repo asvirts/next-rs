@@ -10,10 +10,13 @@
 use proc_macro2::{Span, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
+use syn::visit::Visit;
 use syn::{Arm, Expr, Ident, Lit, LitStr, Pat, Path, Token, braced};
 
 mod format;
 mod ssr;
+#[cfg(test)]
+mod tests;
 
 use format::Format;
 
@@ -118,18 +121,23 @@ impl Parse for Node {
             input.parse::<Token![for]>()?;
             let pat = Pat::parse_multi_with_leading_vert(input)?;
             input.parse::<Token![in]>()?;
-            let iter = Expr::parse_without_eager_brace(input)?;
+            let iter = checked(Expr::parse_without_eager_brace(input)?)?;
             let body = parse_block(input)?;
             return Ok(Node::For { pat, iter, body });
         }
         if input.peek(Token![match]) {
             input.parse::<Token![match]>()?;
-            let expr = Expr::parse_without_eager_brace(input)?;
+            let expr = checked(Expr::parse_without_eager_brace(input)?)?;
             let content;
             braced!(content in input);
             let mut arms = Vec::new();
             while !content.is_empty() {
-                arms.push(content.parse()?);
+                let arm: Arm = content.parse()?;
+                if let Some((_, guard)) = &arm.guard {
+                    check(guard)?;
+                }
+                check(&arm.body)?;
+                arms.push(arm);
             }
             return Ok(Node::Match { expr, arms });
         }
@@ -144,7 +152,7 @@ impl Parse for Node {
         if input.peek(syn::token::Brace) {
             let content;
             braced!(content in input);
-            let expr: Expr = content.parse()?;
+            let expr = checked(content.parse()?)?;
             if !content.is_empty() {
                 return Err(content.error("expected one expression inside `{ }`"));
             }
@@ -183,7 +191,7 @@ impl Parse for Node {
 /// `if cond { .. }`, then any `else if` / `else`.
 fn parse_if(input: ParseStream) -> syn::Result<Node> {
     input.parse::<Token![if]>()?;
-    let cond = Expr::parse_without_eager_brace(input)?;
+    let cond = checked(Expr::parse_without_eager_brace(input)?)?;
     let then = parse_block(input)?;
     let els = if input.parse::<Option<Token![else]>>()?.is_some() {
         if input.peek(Token![if]) {
@@ -233,7 +241,7 @@ fn parse_element_body(name: &Ident, input: ParseStream) -> syn::Result<Element> 
             input.parse::<Token![:]>()?;
             check_islands_only(&attr_name, ident.as_deref(), span)?;
             if ident.as_deref() == Some("key") {
-                key = Some(input.parse()?);
+                key = Some(checked(input.parse()?)?);
                 let _ = input.parse::<Option<Token![,]>>()?;
                 continue;
             }
@@ -289,7 +297,7 @@ fn parse_component_body(path: Path, input: ParseStream) -> syn::Result<Component
             let name = Ident::parse_any(input)?;
             input.parse::<Token![:]>()?;
             if name == "key" {
-                key = Some(input.parse()?);
+                key = Some(checked(input.parse()?)?);
             } else if props.iter().any(|(p, _)| *p == name) {
                 return Err(syn::Error::new(
                     name.span(),
@@ -331,7 +339,7 @@ fn check_islands_only(name: &str, ident: Option<&str>, span: Span) -> syn::Resul
 }
 
 fn parse_value(input: ParseStream) -> syn::Result<Value> {
-    let expr: Expr = input.parse()?;
+    let expr = checked(input.parse()?)?;
     Ok(match expr {
         Expr::Lit(syn::ExprLit {
             lit: Lit::Str(lit),
@@ -349,6 +357,48 @@ fn parse_value(input: ParseStream) -> syn::Result<Value> {
         }) if attrs.is_empty() => Value::Bool(b.value),
         expr => Value::Expr(expr),
     })
+}
+
+/// `expr`, if it has no `.await` or `?` outside nested closures, async
+/// blocks and items.
+fn checked(expr: Expr) -> syn::Result<Expr> {
+    check(&expr)?;
+    Ok(expr)
+}
+
+/// Rejects `.await` and `?` in an expression `rsx!` wraps in a closure, where
+/// they can't reach the enclosing fn (ADR-0002).
+fn check(expr: &Expr) -> syn::Result<()> {
+    struct Finder(Option<syn::Error>);
+
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_await(&mut self, e: &'ast syn::ExprAwait) {
+            self.0.get_or_insert_with(|| {
+                syn::Error::new(
+                    e.await_token.span,
+                    "`.await` can't be used inside `rsx!`; await above it, then use the value",
+                )
+            });
+        }
+
+        fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
+            self.0.get_or_insert_with(|| {
+                syn::Error::new(
+                    e.question_token.span,
+                    "`?` can't be used inside `rsx!`; use it above, then end with `Ok(rsx! { .. })`",
+                )
+            });
+        }
+
+        // These start a new body, where `.await` and `?` mean something else.
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+    }
+
+    let mut finder = Finder(None);
+    finder.visit_expr(expr);
+    finder.0.map_or(Ok(()), Err)
 }
 
 /// A string literal with `{` or `}` is a format string.

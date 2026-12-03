@@ -116,6 +116,7 @@ fn parse_arg(inner: &str, span: Span) -> syn::Result<Piece> {
         ));
     }
     if let Ok(expr) = parse(inner) {
+        super::check(&expr)?;
         return Ok(Piece::Arg {
             expr: Box::new(expr),
             spec: String::new(),
@@ -129,6 +130,7 @@ fn parse_arg(inner: &str, span: Span) -> syn::Result<Piece> {
     if let Some(i) = colon
         && let Ok(expr) = parse(&inner[..i])
     {
+        super::check(&expr)?;
         return Ok(Piece::Arg {
             expr: Box::new(expr),
             spec: inner[i + 1..].to_owned(),
