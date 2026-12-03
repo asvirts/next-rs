@@ -46,6 +46,18 @@ pub fn platform() -> Result<Platform, NoRequestContext> {
         .ok_or(NoRequestContext)
 }
 
+/// Runs `fut` with `platform` installed ambiently, as though it were a request
+/// in `mode`: during every poll, [`platform`] returns it. Adapters don't need
+/// this, because [`AppService`](crate::AppService) installs the context for
+/// each request; it is for code that runs outside one, such as tests.
+pub fn with_platform<F: Future>(
+    platform: Platform,
+    mode: Mode,
+    fut: F,
+) -> impl Future<Output = F::Output> {
+    WithContext::new(Arc::new(RequestContext { platform, mode }), fut)
+}
+
 /// A future that runs with a request context installed during every poll.
 pub(crate) struct WithContext<F> {
     ctx: Arc<RequestContext>,

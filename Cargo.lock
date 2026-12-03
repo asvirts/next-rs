@@ -255,6 +255,7 @@ dependencies = [
  "next",
  "next-build",
  "next-test",
+ "tokio",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
-use next_server::{BoxFuture, Clock, Env, Platform};
+use next_server::{BoxFuture, Clock, Env, Platform, PlatformBuilder};
 
 /// The instant a [`TestClock`] starts at: 2026-01-01T00:00:00Z.
 const START: Duration = Duration::from_secs(1_767_225_600);
@@ -49,6 +49,11 @@ impl TestClock {
         }
     }
 
+    /// The clock's current time.
+    pub fn now(&self) -> SystemTime {
+        self.lock().now
+    }
+
     /// Moves the clock forward by `duration` and wakes every sleep whose
     /// deadline it reaches.
     pub fn advance(&self, duration: Duration) {
@@ -84,7 +89,7 @@ impl Default for TestClock {
 
 impl Clock for TestClock {
     fn now(&self) -> SystemTime {
-        self.lock().now
+        TestClock::now(self)
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
@@ -147,6 +152,9 @@ impl Env for TestEnv {
     }
 }
 
-pub(crate) fn test_platform(clock: TestClock) -> Platform {
-    Platform::builder(clock, TestEnv::default()).build()
+/// A fresh Test Platform, as a builder: [`build`](PlatformBuilder::build) it
+/// as it is, or swap a slot first. Its Clock is a new [`TestClock`], its Env a
+/// [`TestEnv`], and it has no files.
+pub fn test_platform() -> PlatformBuilder {
+    Platform::builder(TestClock::new(), TestEnv::default())
 }

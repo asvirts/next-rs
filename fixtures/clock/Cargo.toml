@@ -13,3 +13,4 @@ next-build.workspace = true
 
 [dev-dependencies]
 next-test.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

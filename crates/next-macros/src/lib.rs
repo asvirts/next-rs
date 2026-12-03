@@ -47,7 +47,8 @@ pub fn test_app(input: TokenStream) -> TokenStream {
     quote!(::next_test::TestApp::new(#app_crate::__next_app())).into()
 }
 
-/// Runs an `async fn` test with the Test Platform's runtime. Re-exported as
+/// Runs an `async fn` test on a current-thread runtime with a fresh Test
+/// Platform installed. Re-exported as
 /// `#[next_test::test]`.
 #[proc_macro_attribute]
 pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {

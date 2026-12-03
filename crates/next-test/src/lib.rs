@@ -18,18 +18,21 @@
 mod html;
 mod platform;
 
+use std::future::Future;
+
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use next_server::{App, AppService, Mode};
+use next_server::{App, AppService, Mode, Platform};
 use tower_service::Service as _;
 
 pub use html::{Document, Selection};
-/// Runs an `async fn` test on a current-thread runtime.
+/// Runs an `async fn` test on a current-thread runtime with a fresh Test
+/// Platform installed, so `next::platform()` works in the test body.
 pub use next_macros::test;
 /// Expands to this crate's app on a fresh Test Platform, as a [`TestApp`].
 pub use next_macros::test_app as app;
-pub use platform::{TestClock, TestEnv};
+pub use platform::{TestClock, TestEnv, test_platform};
 
 /// An app running on a Test Platform. Requests go straight through its
 /// Service.
@@ -45,7 +48,7 @@ impl TestApp {
     pub fn new(app: App) -> Self {
         let clock = TestClock::new();
         Self {
-            service: app.service(platform::test_platform(clock.clone()), Mode::Test),
+            service: app.service(test_platform().clock(clock.clone()).build(), Mode::Test),
             clock,
         }
     }
@@ -112,16 +115,24 @@ impl TestResponse {
     }
 }
 
+/// Runs `fut` with `platform` installed ambiently, so that `next::platform()`
+/// and the functions built on it return `platform` while `fut` runs, as they
+/// would inside a request.
+pub fn with_platform<F: Future>(platform: Platform, fut: F) -> impl Future<Output = F::Output> {
+    next_server::with_platform(platform, Mode::Test, fut)
+}
+
 #[doc(hidden)]
 pub mod __private {
     use std::future::Future;
 
-    /// Runs a test's future to completion on a current-thread runtime.
+    /// Runs a test's future to completion on a current-thread runtime, with a
+    /// fresh Test Platform installed.
     pub fn run<F: Future>(fut: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("couldn't build the test runtime")
-            .block_on(fut)
+            .block_on(crate::with_platform(crate::test_platform().build(), fut))
     }
 }
