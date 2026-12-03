@@ -1,6 +1,6 @@
 [package]
 name = "cargo-next"
-description = "The next.rs command line: cargo next new | dev."
+description = "The next.rs command line: cargo next new | dev | build | start."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -10,13 +10,17 @@ anyhow.workspace = true
 bytes.workspace = true
 clap.workspace = true
 http.workspace = true
-http-body-util.workspace = true
+http-body-util = { workspace = true, features = ["channel"] }
 hyper = { workspace = true, features = ["http1", "server", "client"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "io-util"] }
 toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -12,9 +12,18 @@ use std::fmt::Write as _;
 ///
 /// `rsx!` writes trusted markup with [`Html::raw`] and every dynamic value
 /// through [`Html::text`] or an [`AttrValue`], which escape it.
+///
+/// The root layout's `head` and `body` are the framework's insertion points:
+/// the writer remembers where they close, so the framework can add its own
+/// markup there after the page has rendered (the dev reload script now; the
+/// App stylesheet link, metadata and the JS loader later).
 #[derive(Debug, Default)]
 pub struct Html {
     buf: String,
+    /// Where the last `</head>` written as markup starts.
+    head_end: Option<usize>,
+    /// Where the last `</body>` written as markup starts.
+    body_end: Option<usize>,
 }
 
 impl Html {
@@ -26,7 +35,41 @@ impl Html {
     /// Writes markup as is. Only the framework and `rsx!` call this, with
     /// markup they built themselves.
     pub fn raw(&mut self, markup: &str) {
+        // Text and attribute values are escaped, so a closing tag can only
+        // come from markup. The root layout's is the last one written.
+        if let Some(i) = markup.rfind("</head>") {
+            self.head_end = Some(self.buf.len() + i);
+        }
+        if let Some(i) = markup.rfind("</body>") {
+            self.body_end = Some(self.buf.len() + i);
+        }
         self.buf.push_str(markup);
+    }
+
+    /// Inserts framework markup just before the root layout's `</head>`, or
+    /// at the end if nothing closed a `head`.
+    pub fn insert_at_head_end(&mut self, markup: &str) {
+        self.insert(self.head_end, markup);
+    }
+
+    /// Inserts framework markup just before the root layout's `</body>`, or
+    /// at the end if nothing closed a `body`.
+    pub fn insert_at_body_end(&mut self, markup: &str) {
+        self.insert(self.body_end, markup);
+    }
+
+    fn insert(&mut self, at: Option<usize>, markup: &str) {
+        let at = at.unwrap_or(self.buf.len());
+        self.buf.insert_str(at, markup);
+        // Keep the other insertion points pointing at their closing tags.
+        for point in [&mut self.head_end, &mut self.body_end]
+            .into_iter()
+            .flatten()
+        {
+            if *point >= at {
+                *point += markup.len();
+            }
+        }
     }
 
     /// Writes text content, escaping `&`, `<` and `>`.
@@ -391,6 +434,30 @@ mod tests {
         let mut out = Html::new();
         "x\"><script>'".write_attr("title", &mut out);
         assert_eq!(out.as_str(), r#" title="x&quot;&gt;&lt;script&gt;&#39;""#);
+    }
+
+    #[test]
+    fn framework_markup_goes_at_the_end_of_the_root_layouts_head_and_body() {
+        let mut out = Html::new();
+        out.raw("<!DOCTYPE html><html><head><title>");
+        out.text("</head></body>");
+        out.raw("</title></head><body><main>");
+        out.raw("</main></body></html>");
+        out.insert_at_body_end("<script></script>");
+        out.insert_at_head_end("<link>");
+        assert_eq!(
+            out.as_str(),
+            "<!DOCTYPE html><html><head><title>&lt;/head&gt;&lt;/body&gt;</title><link></head>\
+             <body><main></main><script></script></body></html>"
+        );
+    }
+
+    #[test]
+    fn without_a_body_framework_markup_goes_at_the_end() {
+        let mut out = Html::new();
+        out.raw("<p>hi</p>");
+        out.insert_at_body_end("<script></script>");
+        assert_eq!(out.as_str(), "<p>hi</p><script></script>");
     }
 
     #[test]

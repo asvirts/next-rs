@@ -15,7 +15,7 @@ use hyper_util::service::TowerToHyperService;
 use next_server::{App, AppService, BoxFuture, Clock, Env, Platform};
 use tokio::net::TcpListener;
 
-pub use next_server::Mode;
+pub use next_server::{Manifest, Mode};
 
 /// The system clock, with tokio timers.
 #[derive(Debug, Default, Clone, Copy)]
@@ -83,8 +83,18 @@ fn parse_args() -> Result<Options, String> {
 }
 
 /// Serves `app` in `mode` on the address given on the command line
-/// (`--host`, default 127.0.0.1, and `--port`, default 3000). Never returns.
+/// (`--host`, default 127.0.0.1, and `--port`, default 3000), until SIGTERM
+/// or Ctrl-C. Never returns.
 pub fn run(app: App, mode: Mode) -> ! {
+    run_with_manifest(app, mode, Manifest::new())
+}
+
+/// [`run`] with the build manifest that `cargo next build` compiled into the
+/// production entry crate.
+pub fn run_with_manifest(app: App, mode: Mode, manifest: Manifest) -> ! {
+    // Nothing reads the manifest until it carries the islands bundle and the
+    // app stylesheet.
+    let _ = manifest;
     let opts = parse_args().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(2)
@@ -107,7 +117,22 @@ pub fn run(app: App, mode: Mode) -> ! {
         let listener = TcpListener::bind(opts.addr)
             .await
             .map_err(|e| format!("couldn't listen on {}: {e}", opts.addr))?;
-        serve(listener, app.service(platform(), mode)).await;
+        let shutdown = shutdown_signal();
+        if mode == Mode::Production {
+            let host = match opts.addr.ip() {
+                ip if ip.is_loopback() || ip.is_unspecified() => "localhost".to_owned(),
+                ip => ip.to_string(),
+            };
+            println!(
+                "  ▲ next.rs {}\n  - Local: http://{host}:{}\n",
+                env!("CARGO_PKG_VERSION"),
+                opts.addr.port()
+            );
+        }
+        tokio::select! {
+            () = serve(listener, app.service(platform(), mode)) => {}
+            () = shutdown => {}
+        }
         Ok::<_, String>(())
     });
     if let Err(e) = result {
@@ -135,5 +160,43 @@ pub async fn serve(listener: TcpListener, service: AppService) {
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
+    }
+}
+
+/// Listens for SIGTERM and Ctrl-C (SIGINT) and resolves on the first, so the
+/// server exits cleanly under process managers. The handlers are installed
+/// when this is called, not when the future is first polled, so a signal that
+/// arrives as soon as the server says it's ready still shuts it down cleanly.
+/// Call it inside the runtime.
+fn shutdown_signal() -> impl Future<Output = ()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigint = signal(SignalKind::interrupt()).ok();
+        async move {
+            let term = async {
+                match &mut sigterm {
+                    Some(s) => drop(s.recv().await),
+                    None => std::future::pending().await,
+                }
+            };
+            let int = async {
+                match &mut sigint {
+                    Some(s) => drop(s.recv().await),
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = term => {}
+                () = int => {}
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }

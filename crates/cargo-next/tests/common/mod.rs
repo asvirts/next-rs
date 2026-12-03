@@ -1,0 +1,222 @@
+//! Helpers for running the real `cargo next` binary against generated apps.
+
+#![allow(dead_code)] // Each test file uses only some of these.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Generous, because the first run compiles hyper, tokio and the app.
+pub const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The target folder every CLI test builds into, so only the first run
+/// compiles everything.
+pub fn target_dir() -> PathBuf {
+    repo_root().join("target/cli-tests")
+}
+
+/// `cargo next <args>` in `dir`, building into the shared target folder.
+pub fn cargo_next(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-next"));
+    cmd.arg("next")
+        .args(args)
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target_dir());
+    cmd
+}
+
+/// Plain `cargo <args>` in `dir`, building into the shared target folder.
+pub fn cargo(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.args(args)
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target_dir());
+    cmd
+}
+
+/// Runs `cargo next new <name>` in `parent` against this checkout's crates
+/// and returns the new app's folder.
+pub fn new_app(parent: &Path, name: &str) -> PathBuf {
+    let root = repo_root();
+    let out = cargo_next(
+        parent,
+        &["new", name, "--next-path", root.to_str().unwrap()],
+    )
+    .output()
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "new failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parent.join(name)
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A raw HTTP/1.1 GET, so the tests need no HTTP client. Returns the head
+/// and the body.
+pub fn get(port: u16, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .expect("a complete HTTP response");
+    (head.to_owned(), body.to_owned())
+}
+
+/// Sends `signal` (`INT`, `TERM`, …) to the process `pid`.
+pub fn kill(pid: u32, signal: &str) {
+    let status = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(pid.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -{signal} {pid} failed");
+}
+
+/// `cargo next dev` running in an app's folder. Dropping it stops it the way
+/// Ctrl-C does.
+pub struct Dev {
+    child: Child,
+    pub port: u16,
+    /// Every line `cargo next dev` prints to stdout, as it prints it.
+    pub stdout: mpsc::Receiver<String>,
+}
+
+impl Dev {
+    /// Starts `cargo next dev` in `app` and waits until it serves.
+    pub fn start(app: &Path) -> Self {
+        let port = free_port();
+        let mut child = cargo_next(app, &["dev", "--port", &port.to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                println!("dev: {line}");
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let dev = Dev {
+            child,
+            port,
+            stdout: rx,
+        };
+        dev.wait_for_line(|l| l.contains("Local:"));
+        dev
+    }
+
+    /// Waits for a stdout line that matches, skipping the ones before it.
+    pub fn wait_for_line(&self, matches: impl Fn(&str) -> bool) -> String {
+        loop {
+            let line = self
+                .stdout
+                .recv_timeout(BUILD_TIMEOUT)
+                .expect("cargo next dev stopped printing");
+            if matches(&line) {
+                return line;
+            }
+        }
+    }
+}
+
+impl Drop for Dev {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg("-INT")
+            .arg(self.child.id().to_string())
+            .status();
+        let _ = self.child.wait();
+    }
+}
+
+/// A connection to an SSE endpoint. Each event's lines arrive on `events`
+/// as one string; comments are dropped.
+pub struct EventStream {
+    pub events: mpsc::Receiver<String>,
+}
+
+impl EventStream {
+    /// GETs `path` and waits for the response head, so events sent from now
+    /// on are seen.
+    pub fn open(port: u16, path: &str) -> Self {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            head.push_str(&line);
+        }
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: text/event-stream"),
+            "{head}"
+        );
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // The body is chunked: chunk-size lines are hex numbers, and
+            // event fields always contain a colon.
+            let mut event = String::new();
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim_end_matches('\r');
+                if line.is_empty() {
+                    if !event.is_empty() && tx.send(std::mem::take(&mut event)).is_err() {
+                        break;
+                    }
+                } else if line.starts_with(':') || !line.contains(':') {
+                    continue;
+                } else {
+                    event.push_str(line);
+                    event.push('\n');
+                }
+            }
+        });
+        EventStream { events: rx }
+    }
+
+    /// Waits for the next event.
+    pub fn next(&self) -> String {
+        self.events
+            .recv_timeout(BUILD_TIMEOUT)
+            .expect("no event arrived")
+    }
+}

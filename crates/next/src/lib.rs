@@ -34,8 +34,9 @@ pub mod server {
 /// Includes the routes `next_build::routes()` generated from `app/`. Call it
 /// once, in the app's lib.rs.
 ///
-/// It declares a module for each route file and the app's entry point, which
-/// the Adapters' generated entry crates and `next_test::app!()` call.
+/// It declares a module for each `.rs` file under `app/`, the app's `Route`
+/// enum with a variant per page, and the app's entry point, which the
+/// Adapters' generated entry crates and `next_test::app!()` call.
 #[macro_export]
 macro_rules! app {
     () => {
