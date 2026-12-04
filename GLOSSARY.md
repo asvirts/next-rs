@@ -126,6 +126,10 @@ _Avoid_: Catch block, error page
 The region a segment's `not_found.rs` replaces when anything inside it returns NotFound: the segment's page and everything below it, but not the segment's own layout, whose NotFound goes to the Not-found boundary above. It sits inside the segment's loading boundary, and its not-found page renders inside the layouts above it, marked `noindex`. A URL no page matches renders `app/not_found.rs` inside `app/layout.rs` when both exist.
 _Avoid_: 404 page, not-found handler
 
+**Late outcome**:
+A NotFound, Forbidden, Unauthorized, Redirect or failure that Suspense content returns after the Shell was sent, when the status can no longer change. The nearest boundary that handles it replaces its region in the browser, marked `noindex` for NotFound, Forbidden and Unauthorized; one no boundary handles replaces the contents of `body` with `app/global_error.rs` or a built-in page, and a Redirect sends the browser to its target, with or without JS.
+_Avoid_: Streaming error, late error
+
 **Soft navigation**:
 Moving to another page of the app without a full page load: only the parts of the page below the layouts the two pages share are replaced, and islands in those layouts keep their state.
 _Avoid_: Client-side navigation, SPA navigation

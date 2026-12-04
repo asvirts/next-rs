@@ -1,0 +1,18 @@
+[package]
+name = "fixture-late"
+description = "A fixture app whose Suspense content returns NotFound, Forbidden or a Redirect, or fails, after the Shell was sent: Late outcomes, which boundaries above it handle in the browser."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+next-test.workspace = true
+tracing-subscriber.workspace = true

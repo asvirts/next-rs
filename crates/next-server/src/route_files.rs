@@ -453,12 +453,14 @@ pub fn error_boundary(
     error: impl FnOnce(Error) -> AnyView + Send + 'static,
     children: Children,
 ) -> AnyView {
+    // A handler is called again only until it handles a failure.
+    let mut error = Some(error);
     AnyView::new(next_view::catch_boundary(
         StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
         Box::new(move |caught: Error| {
-            if !outcome::is_failure(&caught) {
+            let Some(error) = error.take_if(|_| outcome::is_failure(&caught)) else {
                 return Err(caught);
-            }
+            };
             failure::caught(&caught);
             Ok(error(caught))
         }),
@@ -514,14 +516,16 @@ fn outcome_boundary<O: std::error::Error + 'static>(
     view: impl FnOnce() -> AnyView + Send + 'static,
     children: Children,
 ) -> AnyView {
+    // A handler is called again only until it handles an outcome.
+    let mut view = Some(view);
     AnyView::new(next_view::catch_boundary(
         status.as_u16(),
-        Box::new(move |caught: Error| {
-            if !caught.is::<O>() {
-                return Err(caught);
-            }
-            Ok(view())
-        }),
+        Box::new(
+            move |caught: Error| match view.take_if(|_| caught.is::<O>()) {
+                Some(view) => Ok(view()),
+                None => Err(caught),
+            },
+        ),
         children,
     ))
 }

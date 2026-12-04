@@ -3,7 +3,6 @@
 
 use next_view::{Error, Html};
 
-use crate::outcome::{self, Outcome};
 use crate::{Mode, responses};
 
 /// Logs `error` through `tracing` next to its digest, and returns the
@@ -43,35 +42,4 @@ pub(crate) fn caught(error: &Error) {
 /// to render, through `tracing` next to its digest.
 pub(crate) fn caught_by_global_error(error: &Error) {
     log(error, "global_error.rs caught a failure");
-}
-
-/// Logs an error a Suspense boundary's content failed with after the Shell
-/// was sent, when the status could no longer change. The boundary keeps its
-/// fallback.
-//
-// An interim: an Error boundary inside the content catches its failures
-// before it's sent, but an outcome that reaches the boundary's own region
-// after the commit is handled in the browser later (#75).
-pub(crate) fn boundary_failed(error: Error) {
-    match outcome::of(error) {
-        Outcome::NotFound => {
-            tracing::warn!("a Suspense boundary returned NotFound after the Shell was sent")
-        }
-        Outcome::Forbidden => {
-            tracing::warn!("a Suspense boundary returned Forbidden after the Shell was sent")
-        }
-        Outcome::Unauthorized => {
-            tracing::warn!("a Suspense boundary returned Unauthorized after the Shell was sent")
-        }
-        Outcome::Redirect(target) => tracing::warn!(
-            to = %target.location(),
-            "a Suspense boundary returned a Redirect after the Shell was sent"
-        ),
-        Outcome::Failure(error) => {
-            log(
-                &error,
-                "a Suspense boundary failed after the Shell was sent",
-            );
-        }
-    }
 }

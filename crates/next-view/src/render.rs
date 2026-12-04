@@ -26,6 +26,15 @@
 //! boundary outside Suspense content, and in a pending boundary's content
 //! before it's sent. A handler that doesn't handle the failure gives it back,
 //! and it goes on to the next boundary up.
+//!
+//! A catch boundary whose content still has pending Suspense boundaries when
+//! it's stitched is written as a region between markers, and its handler
+//! goes to [`Pending`] with it. A pending boundary whose content fails once
+//! it finishes is never sent: its failure is a Late outcome, which goes to
+//! the regions around the boundary, from the innermost out. The first whose
+//! handler handles it is replaced, and everything still pending inside it is
+//! dropped. One no region handles reaches the root, and everything still
+//! pending is dropped.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -78,7 +87,11 @@ pub(crate) struct Boundary {
 /// What a catch boundary's handler does with the failure it's given: the
 /// view that replaces the boundary's content, or the failure back if the
 /// boundary doesn't handle it, so that it goes on to the next boundary up.
-pub type Handler = Box<dyn FnOnce(Error) -> Result<AnyView, Error> + Send>;
+///
+/// A boundary whose region is still pending when the Shell is sent may be
+/// given several Late outcomes, one after another, until it handles one. It
+/// isn't called again once it has.
+pub type Handler = Box<dyn FnMut(Error) -> Result<AnyView, Error> + Send>;
 
 /// An Error boundary or a not-found boundary: content that its handler's
 /// view replaces if anything in it fails with what the handler handles.
@@ -129,7 +142,7 @@ impl Catch {
                 let Some(error) = html.take_first_failure() else {
                     return changed;
                 };
-                let CatchState::Content(_, handler) =
+                let CatchState::Content(_, mut handler) =
                     std::mem::replace(&mut self.state, CatchState::Empty)
                 else {
                     unreachable!("matched above");
@@ -162,7 +175,22 @@ impl Catch {
 
     fn stitch_into(self, out: &mut Html, pending: &mut Pending) {
         match self.state {
-            CatchState::Content(html, _) => html.stitch_into(out, pending),
+            // Its content may fail later, in the Suspense boundaries still
+            // pending in it, so it's marked as a region that its handler can
+            // replace. A region with nothing pending in it can't, and isn't.
+            CatchState::Content(html, handler) => {
+                let start = out.buf.len();
+                let boundaries = pending.next_id;
+                let region = pending.open_region(self.status, handler);
+                html.stitch_into(out, pending);
+                pending.close_region(region);
+                if pending.next_id == boundaries {
+                    pending.discard_region(region);
+                } else {
+                    out.insert_raw(start, &stream::region_start(region));
+                    out.raw(&stream::region_end(region));
+                }
+            }
             CatchState::Caught(html) => {
                 out.caught.get_or_insert(self.status);
                 html.stitch_into(out, pending);
@@ -492,8 +520,10 @@ pub fn suspense(fallback: AnyView, children: Children) -> impl View {
 /// It catches a failure once the children have finished, outside the
 /// Suspense boundaries in them that are still loading: before the Shell is
 /// sent if it's in the Shell, and before its Suspense boundary's content is
-/// sent if it's in that content. Failures in content that finishes later
-/// aren't caught here.
+/// sent if it's in that content. A failure in content that finishes after
+/// that is a Late outcome: if this boundary handles it, what `handler`
+/// returns replaces the boundary's whole region in the browser
+/// ([`Chunk::Caught`]).
 ///
 /// When it catches one, the markup it's in records `status`
 /// ([`Html::caught_status`]): what a Shell showing the handler's view
@@ -667,53 +697,279 @@ impl std::fmt::Debug for Shell {
 }
 
 /// The Suspense boundaries whose content hadn't finished when the markup
-/// around them was written. Polling it drives their content on, and gives
-/// back each boundary's content once it finishes.
+/// around them was written, and the regions around them that a Late outcome
+/// can replace. Polling it drives their content on, and gives back each
+/// boundary's content once it finishes, or what a Late outcome replaces.
 #[derive(Default)]
 pub struct Pending {
-    /// Each boundary's ID, as its markers in the markup carry it, with its
-    /// content, in the order they were written.
-    boundaries: Vec<(usize, Hole)>,
+    /// Each boundary's content, in the order they were written.
+    boundaries: Vec<Waiting>,
+    /// The regions still standing that pending boundaries are in.
+    regions: Vec<Region>,
+    /// What the regions that caught a Late outcome render in their place,
+    /// until it's ready to send.
+    replacing: Vec<Replacing>,
     next_id: usize,
+    next_region: usize,
+    /// The region the markup being stitched is in.
+    current: Option<usize>,
+}
+
+/// A pending Suspense boundary.
+struct Waiting {
+    /// Its ID, as its markers in the markup carry it.
+    id: usize,
+    /// The innermost region it's in.
+    region: Option<usize>,
+    content: Hole,
+}
+
+/// A catch boundary's region, which still holds pending content.
+struct Region {
+    /// Its ID, as its markers in the markup carry it.
+    id: usize,
+    /// The innermost region it's in.
+    parent: Option<usize>,
+    /// The status a Shell showing its handler's view would have answered.
+    status: u16,
+    // In a mutex only so that `Pending` is `Sync`, as the body is: only
+    // `&mut Pending` ever reaches it.
+    handler: Mutex<Handler>,
+}
+
+/// What a region renders in its place, once its handler has caught a Late
+/// outcome.
+struct Replacing {
+    region: usize,
+    status: u16,
+    /// The region it goes in.
+    parent: Option<usize>,
+    view: Hole,
+}
+
+/// What [`Pending::poll_next`] found ready.
+enum Done {
+    /// A boundary's content, with the boundary's ID.
+    Content(usize),
+    /// A region's replacement, with the region's ID and status.
+    Caught(usize, u16),
+}
+
+/// What [`Pending::poll_next`] gives back.
+#[derive(Debug)]
+pub enum Chunk {
+    /// Boundary `id`'s content, which has finished, to put in place of its
+    /// fallback.
+    Content {
+        /// The boundary's ID.
+        id: usize,
+        /// Its markup.
+        html: Html,
+    },
+    /// What the boundary of region `id` rendered for a Late outcome it
+    /// caught, to put in place of the region.
+    Caught {
+        /// The region's ID.
+        id: usize,
+        /// The status a Shell showing it would have answered: 500 for an
+        /// Error boundary, 404 for a not-found boundary.
+        status: u16,
+        /// Its markup.
+        html: Html,
+    },
+    /// A Late outcome that no region caught. Nothing is left pending.
+    Uncaught(Error),
 }
 
 impl Pending {
     /// Whether nothing is left to come.
     pub fn is_empty(&self) -> bool {
-        self.boundaries.is_empty()
+        self.boundaries.is_empty() && self.replacing.is_empty()
     }
 
     fn add(&mut self, content: Hole) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.boundaries.push((id, content));
+        self.boundaries.push(Waiting {
+            id,
+            region: self.current,
+            content,
+        });
         id
     }
 
-    /// Polls every pending boundary's content, and returns a boundary's ID
-    /// and its content's markup once it has finished, outside its own nested
-    /// boundaries. Nested boundaries that haven't finished are written as
-    /// their fallbacks between markers and become pending in turn, after it.
-    /// `None` once nothing is left.
-    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Html)>> {
-        if self.boundaries.is_empty() {
-            return Poll::Ready(None);
+    /// Starts a region, which the markup stitched until
+    /// [`close_region`](Pending::close_region) is in.
+    fn open_region(&mut self, status: u16, handler: Handler) -> usize {
+        let id = self.next_region;
+        self.next_region += 1;
+        self.regions.push(Region {
+            id,
+            parent: self.current,
+            status,
+            handler: Mutex::new(handler),
+        });
+        self.current = Some(id);
+        id
+    }
+
+    /// Ends region `id`: the markup stitched next is in the one around it.
+    fn close_region(&mut self, id: usize) {
+        self.current = self
+            .regions
+            .iter()
+            .find(|region| region.id == id)
+            .and_then(|region| region.parent);
+    }
+
+    /// Forgets region `id`, which has nothing pending in it.
+    fn discard_region(&mut self, id: usize) {
+        self.regions.retain(|region| region.id != id);
+    }
+
+    /// Whether markup in `region` is inside region `outer`.
+    fn is_within(&self, mut region: Option<usize>, outer: usize) -> bool {
+        while let Some(id) = region {
+            if id == outer {
+                return true;
+            }
+            region = self
+                .regions
+                .iter()
+                .find(|region| region.id == id)
+                .and_then(|region| region.parent);
         }
-        // Poll them all, so that each makes progress, then hand back the
-        // first that has finished. The others are found on the next call.
-        let mut finished = None;
-        for (i, (_, content)) in self.boundaries.iter().enumerate() {
-            if content.poll_caught(cx) && finished.is_none() {
-                finished = Some(i);
+        false
+    }
+
+    /// Polls every pending boundary's content, and every region's
+    /// replacement, and returns the first that's ready: a boundary's
+    /// content once it has finished, outside its own nested boundaries, or
+    /// what replaces a region. Nested boundaries that haven't finished are
+    /// written as their fallbacks between markers and become pending in
+    /// turn, after it. A boundary whose content fails is never sent: its
+    /// failure goes to the regions around it as a Late outcome. `None` once
+    /// nothing is left.
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Chunk>> {
+        loop {
+            if self.is_empty() {
+                return Poll::Ready(None);
+            }
+            // Poll them all, so that each makes progress, then hand back the
+            // first that is ready. The others are found on the next call.
+            let mut replaced = None;
+            for (i, r) in self.replacing.iter().enumerate() {
+                if r.view.poll_caught(cx) && replaced.is_none() {
+                    replaced = Some(i);
+                }
+            }
+            let mut finished = None;
+            for (i, waiting) in self.boundaries.iter().enumerate() {
+                if waiting.content.poll_caught(cx) && finished.is_none() {
+                    finished = Some(i);
+                }
+            }
+            // What's ready, the region it goes in, and what it's for.
+            let (hole, region, done) = if let Some(i) = replaced {
+                let r = self.replacing.remove(i);
+                (r.view, r.parent, Done::Caught(r.region, r.status))
+            } else if let Some(i) = finished {
+                let w = self.boundaries.remove(i);
+                (w.content, w.region, Done::Content(w.id))
+            } else {
+                return Poll::Pending;
+            };
+            // A boundary's content, or a boundary file's view, that failed
+            // passes its failure on to the regions around it.
+            if let Some(error) = hole.take_first_failure() {
+                drop(hole);
+                match self.late(error, region) {
+                    Some(uncaught) => return Poll::Ready(Some(uncaught)),
+                    // A region caught it, and its replacement is to render.
+                    None => continue,
+                }
+            }
+            let saved = std::mem::replace(&mut self.current, region);
+            let mut out = Html::new();
+            hole.take().stitch_into(&mut out, self);
+            self.current = saved;
+            return Poll::Ready(Some(match done {
+                Done::Content(id) => Chunk::Content { id, html: out },
+                Done::Caught(id, status) => Chunk::Caught {
+                    id,
+                    status,
+                    html: out,
+                },
+            }));
+        }
+    }
+
+    /// Hands a Late outcome, `error`, to the regions around markup in
+    /// `region`, from the innermost out. The first whose handler handles it
+    /// starts rendering its replacement, and everything pending inside it is
+    /// dropped. If none does, everything pending is dropped, and the outcome
+    /// comes back for the root.
+    fn late(&mut self, mut error: Error, mut region: Option<usize>) -> Option<Chunk> {
+        while let Some(id) = region {
+            let i = self
+                .regions
+                .iter()
+                .position(|r| r.id == id)
+                .expect("a region with pending markup in it is still standing");
+            let handler = self.regions[i]
+                .handler
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner());
+            match handler(error) {
+                Ok(view) => {
+                    self.drop_inside(id);
+                    let i = self.regions.iter().position(|r| r.id == id).unwrap();
+                    let caught = self.regions.remove(i);
+                    let mut html = Html::new();
+                    view.render(&mut html);
+                    self.replacing.push(Replacing {
+                        region: id,
+                        status: caught.status,
+                        parent: caught.parent,
+                        view: Hole::new(State::Ready(html)),
+                    });
+                    return None;
+                }
+                Err(passed) => {
+                    error = passed;
+                    region = self.regions[i].parent;
+                }
             }
         }
-        let Some(i) = finished else {
-            return Poll::Pending;
+        *self = Pending {
+            next_id: self.next_id,
+            next_region: self.next_region,
+            ..Pending::default()
         };
-        let (id, content) = self.boundaries.remove(i);
-        let mut out = Html::new();
-        content.take().stitch_into(&mut out, self);
-        Poll::Ready(Some((id, out)))
+        Some(Chunk::Uncaught(error))
+    }
+
+    /// Drops everything pending inside region `id`, the regions in it
+    /// included, as its replacement makes them moot.
+    fn drop_inside(&mut self, id: usize) {
+        let inside = |pending: &Self, region: Option<usize>| {
+            region != Some(id) && pending.is_within(region, id)
+        };
+        let boundaries: Vec<bool> = (self.boundaries.iter())
+            .map(|w| w.region == Some(id) || inside(self, w.region))
+            .collect();
+        let replacing: Vec<bool> = (self.replacing.iter())
+            .map(|r| r.parent == Some(id) || inside(self, r.parent))
+            .collect();
+        let regions: Vec<bool> = (self.regions.iter())
+            .map(|r| inside(self, Some(r.id)))
+            .collect();
+        let mut dropped = boundaries.into_iter();
+        self.boundaries.retain(|_| !dropped.next().unwrap());
+        let mut dropped = replacing.into_iter();
+        self.replacing.retain(|_| !dropped.next().unwrap());
+        let mut dropped = regions.into_iter();
+        self.regions.retain(|_| !dropped.next().unwrap());
     }
 }
 
@@ -721,6 +977,7 @@ impl std::fmt::Debug for Pending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pending")
             .field("boundaries", &self.boundaries.len())
+            .field("regions", &self.regions.len())
             .finish_non_exhaustive()
     }
 }
@@ -785,10 +1042,10 @@ mod tests {
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(pending.poll_next(&mut cx).is_pending());
         a.store(true, Ordering::Relaxed);
-        let Poll::Ready(Some((0, content))) = pending.poll_next(&mut cx) else {
+        let Poll::Ready(Some(Chunk::Content { id: 0, html })) = pending.poll_next(&mut cx) else {
             panic!("boundary 0 should have finished");
         };
-        assert_eq!(content.as_str(), "A");
+        assert_eq!(html.as_str(), "A");
         assert!(matches!(pending.poll_next(&mut cx), Poll::Ready(None)));
     }
 

@@ -10,7 +10,7 @@ use crate::{Body, Redirect};
 pub(crate) const PAGE_METHODS: &str = "GET, HEAD";
 
 /// Keeps search engines from indexing a page that answers with it.
-pub(crate) const NOINDEX: &str = r#"<meta name="robots" content="noindex">"#;
+pub(crate) const NOINDEX: &str = next_view::stream::NOINDEX;
 
 /// Whether a page that answers `status` shows an outcome's Route file
 /// (not_found.rs, forbidden.rs or unauthorized.rs) rather than real content,

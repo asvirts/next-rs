@@ -1,8 +1,8 @@
 //! A page with Suspense boundaries streams through the real servers: each
 //! chunk reaches the client when it's sent, under `cargo next start` and
 //! through `cargo next dev`'s proxy. A browser ends up with the document
-//! `TestApp` sees, nested boundaries included, and reveals boundaries that
-//! finish close together at once.
+//! `TestApp` sees, nested boundaries and Late outcomes included, and reveals
+//! boundaries that finish close together at once.
 
 mod common;
 
@@ -251,6 +251,68 @@ fn a_browser_ends_up_with_the_document_test_app_sees() {
         let dom = browser_dom(&chrome, &tmp.path().join("chrome"), &server, path);
         assert_eq!(normalized(&dom), normalized(&expected), "{path}");
     }
+}
+
+/// The final documents `TestApp` sees for `fixture`'s pages, as its `dump`
+/// test saves them.
+fn dumped_documents(fixture_dir: &Path, into: &Path) {
+    std::fs::create_dir(into).unwrap();
+    let test = cargo(fixture_dir, &["test", "--quiet", "--test", "dump"])
+        .env("NEXT_RS_DOC_OUT", into)
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "the fixture's dump test failed:\n{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+}
+
+#[test]
+fn a_browser_applies_late_outcomes_as_test_app_does() {
+    let Some(chrome) = chrome() else {
+        eprintln!("skipped: no Chrome found; set CHROME to run it");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let docs = tmp.path().join("docs");
+    dumped_documents(&fixture("late"), &docs);
+
+    // Each page holds its Shell for 10ms, and its outcome comes 40ms after
+    // that: `/posts/draft`, a slow page under a `loading.rs` that returns
+    // NotFound to the `not_found.rs` above it; `/widgets`, a widget that
+    // fails to the `error.rs` above its Suspense boundary; `/scores/live`,
+    // the same in a region that arrived in an earlier chunk; and `/crash`, a
+    // failure no `error.rs` catches, which `global_error.rs` renders in
+    // place of the body's contents.
+    let server = Start::run(&fixture("late"));
+    for (path, file, content) in [
+        ("/posts/draft", "draft.html", "No such post."),
+        ("/widgets", "widgets.html", "Widgets failed"),
+        ("/scores/live", "live.html", "Live scores failed"),
+        ("/crash", "crash.html", "global-error"),
+    ] {
+        let expected = std::fs::read_to_string(docs.join(file)).unwrap();
+        assert!(expected.contains(content), "{path}: {expected}");
+        let dom = browser_dom(&chrome, &tmp.path().join("chrome"), &server, path);
+        assert_eq!(normalized(&dom), normalized(&expected), "{path}");
+    }
+
+    // `/away` redirects late: TestApp sees the meta refresh to the target's
+    // encoded path, and the browser ends up on the target.
+    let away = std::fs::read_to_string(docs.join("away.html")).unwrap();
+    let target = "/hello/zo%C3%AB%20&%20co";
+    assert_eq!(
+        next_test::Document::parse(&away)
+            .select("meta[http-equiv=refresh]")
+            .attr("content"),
+        Some(format!("0;url={target}").as_str()),
+        "{away}"
+    );
+    let expected = std::fs::read_to_string(docs.join("hello.html")).unwrap();
+    assert!(expected.contains("Hello, zoë &amp; co"), "{expected}");
+    let dom = browser_dom(&chrome, &tmp.path().join("chrome"), &server, "/away");
+    assert_eq!(normalized(&dom), normalized(&expected), "/away");
 }
 
 #[test]
