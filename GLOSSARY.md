@@ -77,7 +77,7 @@ A folder whose name starts with `_`, such as `_lib`. It and everything inside it
 _Avoid_: Hidden folder, ignored folder, underscore folder
 
 **Route file**:
-A file under `app/` whose name the framework gives meaning to: a page, layout, loading state, error boundary, not-found boundary or route handler.
+A file under `app/` whose name the framework gives meaning to: a page, layout, loading state, error boundary, not-found, forbidden or unauthorized boundary, or route handler.
 _Avoid_: Special file, convention file
 
 **Route handler**:
@@ -89,11 +89,19 @@ The app's one function that sees each request before it is routed, for the paths
 _Avoid_: Proxy, interceptor, filter
 
 **NotFound**:
-The outcome a page, layout or component returns, as `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The nearest Not-found boundary renders its not-found page with a 404, or the framework's built-in 404 when none applies, as for a URL no page matches, and nothing is logged.
+The outcome a page, layout or component returns, as `Err(next::not_found())`, `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The nearest Not-found boundary renders its not-found page with a 404, or the framework's built-in 404 when none applies, as for a URL no page matches, and nothing is logged.
 _Avoid_: 404 error, missing page
 
+**Forbidden**:
+The outcome a page, layout or component returns, as `Err(next::forbidden())`, `Err(Forbidden.into())` or through `?`, when the visitor is known but may not see what they asked for. Like NotFound, it goes past Error boundaries to the nearest `forbidden.rs`, which renders inside the layouts above it with a 403 and `noindex`, or to the framework's built-in 403, and nothing is logged.
+_Avoid_: 403 error, access denied, permission error
+
+**Unauthorized**:
+The outcome a page, layout or component returns, as `Err(next::unauthorized())`, `Err(Unauthorized.into())` or through `?`, when the visitor has to sign in first. Like NotFound, it goes past Error boundaries to the nearest `unauthorized.rs`, which renders inside the layouts above it with a 401 and `noindex`, or to the framework's built-in 401, and nothing is logged.
+_Avoid_: 401 error, unauthenticated, login required
+
 **Redirect**:
-The outcome a page, layout or component returns, as `Err(Redirect::to(Route::About).into())` or through `?`, to send the visitor to another Route instead: a 307, or a 308 from `Redirect::permanent`. Like NotFound it is returned as an error but isn't a failure.
+The outcome a page, layout or component returns, as `Err(next::redirect(Route::About))`, `Err(Redirect::to(Route::About).into())` or through `?`, to send the visitor to another Route instead: a 307, or a 308 from `next::permanent_redirect` or `Redirect::permanent`. Like NotFound it is returned as an error but isn't a failure.
 _Avoid_: Redirect error, raw redirect
 
 ### Rendering
