@@ -6,7 +6,7 @@
 #![warn(missing_docs)]
 
 use std::io::Read as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -145,6 +145,47 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
     })
 }
 
+/// The banner's lines that say where a server listening on `addr` is, as
+/// `next dev` and `next start` print them: `  - Local: http://localhost:3000`
+/// and, when it listens beyond loopback, `  - Network:` with an address of
+/// this machine that other devices on its network can open.
+pub fn address_lines(addr: SocketAddr) -> String {
+    let ip = addr.ip();
+    let local = if ip.is_loopback() || ip.is_unspecified() {
+        format!("http://localhost:{}", addr.port())
+    } else {
+        format!("http://{addr}")
+    };
+    let mut lines = format!("  - Local: {local}");
+    if let Some(network) = network_ip(ip) {
+        lines.push_str(&format!(
+            "\n  - Network: http://{}",
+            SocketAddr::new(network, addr.port())
+        ));
+    }
+    lines
+}
+
+/// The address other devices reach a server listening on `ip` at: `ip`
+/// itself when it's one interface's, and the machine's LAN address when it's
+/// every interface's. `None` on loopback, or when the machine has no route
+/// off it.
+fn network_ip(ip: IpAddr) -> Option<IpAddr> {
+    if ip.is_loopback() {
+        return None;
+    }
+    if !ip.is_unspecified() {
+        return Some(ip);
+    }
+    // The address the machine would send from to reach another network:
+    // connecting a UDP socket only picks the route, and sends nothing.
+    // TEST-NET-1 is reserved, so no host ever has that address.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let lan = socket.local_addr().ok()?.ip();
+    (!lan.is_loopback() && !lan.is_unspecified()).then_some(lan)
+}
+
 /// How long a stopping server waits for the requests it's answering to
 /// finish before it exits anyway.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -193,14 +234,10 @@ pub fn run_with_manifest(app: App, mode: Mode, _manifest: Manifest) -> ! {
             .map_err(|e| format!("couldn't listen on {}: {e}", opts.addr))?;
         let shutdown = shutdown_signal();
         if mode == Mode::Production {
-            let host = match opts.addr.ip() {
-                ip if ip.is_loopback() || ip.is_unspecified() => "localhost".to_owned(),
-                ip => ip.to_string(),
-            };
             println!(
-                "  ▲ next.rs {}\n  - Local: http://{host}:{}",
+                "  ▲ next.rs {}\n{}",
                 env!("CARGO_PKG_VERSION"),
-                opts.addr.port()
+                address_lines(opts.addr)
             );
             if let Some(line) = next_server::env_files::banner_line(&opts.env_files) {
                 println!("{line}");
@@ -318,5 +355,21 @@ mod tests {
         assert_eq!(opts.addr, "[::1]:1".parse().unwrap());
         let opts = args(&["--host", "localhost"]).unwrap();
         assert!(opts.addr.ip().is_loopback(), "{:?}", opts.addr);
+    }
+
+    #[test]
+    fn the_banner_has_a_network_line_only_beyond_loopback() {
+        assert_eq!(
+            address_lines("127.0.0.1:3000".parse().unwrap()),
+            "  - Local: http://localhost:3000"
+        );
+        assert_eq!(
+            address_lines("[::1]:3000".parse().unwrap()),
+            "  - Local: http://localhost:3000"
+        );
+        assert_eq!(
+            address_lines("192.168.1.20:4000".parse().unwrap()),
+            "  - Local: http://192.168.1.20:4000\n  - Network: http://192.168.1.20:4000"
+        );
     }
 }

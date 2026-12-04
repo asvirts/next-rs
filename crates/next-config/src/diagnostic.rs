@@ -123,7 +123,7 @@ fn quoted(text: &str) -> Vec<&str> {
 
 /// The name in `valid` closest to `typo`, if one is close enough to be what
 /// was meant.
-fn did_you_mean<'a>(typo: &str, valid: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn did_you_mean<'a>(typo: &str, valid: &[&'a str]) -> Option<&'a str> {
     let limit = typo.chars().count().max(3) / 3;
     valid
         .iter()

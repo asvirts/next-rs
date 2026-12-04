@@ -38,11 +38,13 @@ pub fn routes() {
     // path it watches is missing, which would recompile the app every time.
     // So a `public/` created later is checked from the next change to `app/`,
     // and so are the `middleware.rs` and `instrumentation.rs` this rejects.
+    // `cargo next` makes that change when it sees a new one: it dates `app/`
+    // from then.
     if manifest_dir.join("public").is_dir() {
         println!("cargo::rerun-if-changed=public");
     }
     // Only when it exists, for the same reason. A `next.toml` created later
-    // is read from the next change to `app/`.
+    // is read from the next change to `app/`, as `public/` is.
     if manifest_dir.join(next_config::FILE_NAME).is_file() {
         println!("cargo::rerun-if-changed={}", next_config::FILE_NAME);
     }

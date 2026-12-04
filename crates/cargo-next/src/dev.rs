@@ -8,11 +8,13 @@
 //! script that listens for reload events on an SSE stream the proxy serves.
 //! The child reads `public/` on every request, so a change there only
 //! reloads the tabs. A change to `next.toml` rebuilds, since build.rs
-//! compiles its values in; `[dev]` only takes effect on a restart.
+//! compiles its values in; `[dev]` only takes effect on a restart. A
+//! `next.toml` or a `public/` created while `dev` runs is watched from then
+//! on, and rebuilds, so build.rs reads it.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -30,6 +32,7 @@ use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::net::TcpListener;
@@ -79,26 +82,48 @@ fn client_script() -> String {
     )
 }
 
-/// Runs the dev server on `port`, or on `[dev] port` from next.toml when
-/// it's `None`.
-pub fn run(port: Option<u16>) -> Result<()> {
+/// Runs the dev server on `host` and `port`, or on `[dev] host` and
+/// `[dev] port` from next.toml where they're `None`.
+pub fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     let project = Project::discover()?;
     // A mistake in next.toml fails at once, before anything compiles. Once
     // `dev` is up, a later one shows in the overlay as a build error does.
     let dev = next_config::load(&project.dir)?.dev;
-    let port = port.unwrap_or(dev.port);
+    let host = host.unwrap_or_else(|| dev.host.clone());
+    let addr = bind_address(&host, port.unwrap_or(dev.port))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(project, dev, port))
+    runtime.block_on(serve(project, dev, addr))
 }
 
-/// Listens on `port` first, so the browser can connect at once, then builds
+/// The address to listen on for `host`, an IP address or a name such as
+/// `localhost` to look up. An IPv4 address when the name has one, so that
+/// `localhost` is 127.0.0.1 wherever it also names `::1`.
+fn bind_address(host: &str, port: u16) -> Result<SocketAddr> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    addrs
+        .iter()
+        .find(|addr| addr.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or_else(|| {
+            anyhow!(
+                "couldn't find the host `{host}` to listen on; pass another with -H, or set \
+                 `[dev] host` in next.toml"
+            )
+        })
+}
+
+/// Listens on `addr` first, so the browser can connect at once, then builds
 /// and starts the server behind the proxy. Requests wait for the first
 /// build, and a failure shows in the overlay as any later one does, so `dev`
 /// stays up until it's stopped.
-async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+async fn serve(project: Project, dev: Dev, addr: SocketAddr) -> Result<()> {
+    let port = addr.port();
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
             anyhow!(
@@ -110,8 +135,8 @@ async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
     })?;
     // Watch before the first build, so that a save during it isn't missed.
     let (changes_tx, changes) = mpsc::unbounded_channel();
-    let _watcher = watch_sources(&project, changes_tx)?;
-    print_banner(&project, port)?;
+    let watcher = watch_sources(&project, changes_tx)?;
+    print_banner(&project, addr)?;
 
     let (state_tx, state) = watch::channel(State::Building);
     let (reloads, _) = broadcast::channel(16);
@@ -122,6 +147,8 @@ async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
     };
     let supervisor = Supervisor {
         project,
+        watcher,
+        public_watched: false,
         dev: dev.clone(),
         seen_dev: dev,
         exe: None,
@@ -138,10 +165,11 @@ async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
 }
 
 /// Says where the dev server is, and which `.env` files it loaded.
-fn print_banner(project: &Project, port: u16) -> Result<()> {
+fn print_banner(project: &Project, addr: SocketAddr) -> Result<()> {
     println!(
-        "  ▲ next.rs {} (dev)\n  - Local: http://localhost:{port}",
-        env!("CARGO_PKG_VERSION")
+        "  ▲ next.rs {} (dev)\n{}",
+        env!("CARGO_PKG_VERSION"),
+        next_hyper::address_lines(addr)
     );
     let loaded = env::load(&project.dir, Mode::Development)?;
     if let Some(line) = next_server::env_files::banner_line(&loaded.files) {
@@ -165,22 +193,22 @@ enum Change {
 }
 
 /// Watches the files the Server build reads (the app's sources, its build.rs,
-/// its Cargo.toml and, when it has one, its `next.toml`), its development
-/// `.env` files and its `public/` folder, and sends each change.
+/// its Cargo.toml and its `next.toml`), its development `.env` files and the
+/// creation of its `public/` folder, and sends each change. The folder's
+/// contents are watched once it exists: see [`Supervisor::notice_public`].
 fn watch_sources(
     project: &Project,
     changes: mpsc::UnboundedSender<Change>,
 ) -> Result<RecommendedWatcher> {
     let dir = &project.dir;
     let public = dir.join("public");
-    let source_dirs = [dir.join("src"), dir.join("app")];
-    let mut files = vec![dir.join("Cargo.toml"), dir.join("build.rs")];
-    // A `next.toml` created after this starts isn't read until the next
-    // `cargo next dev`: build.rs only reruns for the files it read.
-    let config = dir.join(next_config::FILE_NAME);
-    if config.is_file() {
-        files.push(config);
-    }
+    let app = dir.join("app");
+    let source_dirs = [dir.join("src"), app.clone()];
+    let files = vec![
+        dir.join("Cargo.toml"),
+        dir.join("build.rs"),
+        dir.join(next_config::FILE_NAME),
+    ];
     let env_files: Vec<PathBuf> = Mode::Development
         .env_files()
         .iter()
@@ -194,6 +222,13 @@ fn watch_sources(
         }
         let (dirs, files, env_files, public) = &watched;
         let paths = &event.paths;
+        // `cargo next` dating `app/` itself, so build.rs reruns, isn't an
+        // edit (see `Project::notice_new_inputs`).
+        if matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_)))
+            && paths.iter().all(|p| *p == app)
+        {
+            return;
+        }
         let change = if paths
             .iter()
             .any(|p| files.contains(p) || dirs.iter().any(|d| p.starts_with(d)))
@@ -214,9 +249,7 @@ fn watch_sources(
     watcher
         .watch(dir, RecursiveMode::NonRecursive)
         .with_context(|| format!("couldn't watch {}", dir.display()))?;
-    // A `public/` created after this starts is only watched from the next
-    // `cargo next dev`.
-    for source in source_dirs.iter().chain([&public]).filter(|d| d.is_dir()) {
+    for source in source_dirs.iter().filter(|d| d.is_dir()) {
         watcher
             .watch(source, RecursiveMode::Recursive)
             .with_context(|| format!("couldn't watch {}", source.display()))?;
@@ -398,6 +431,10 @@ fn tee(
 /// app's files change.
 struct Supervisor {
     project: Project,
+    /// Watches the app's files, and `public/` too while it exists.
+    watcher: RecommendedWatcher,
+    /// Whether `watcher` watches what's in `public/`.
+    public_watched: bool,
     /// The `[dev]` options this `cargo next dev` started with.
     dev: Dev,
     /// The `[dev]` options next.toml held at the last build, so that a
@@ -425,10 +462,15 @@ impl Supervisor {
                     };
                     // A source change rebuilds, which settles the burst
                     // itself; otherwise the burst's greatest change decides.
-                    let change = match change {
+                    let mut change = match change {
                         Change::Sources => change,
                         _ => self.settle(change).await?,
                     };
+                    // A new `public/` is read by build.rs, which checks the
+                    // pages against it.
+                    if change == Change::Public && self.notice_public()? {
+                        change = Change::Sources;
+                    }
                     match change {
                         Change::Sources => {
                             let start = Instant::now();
@@ -466,6 +508,8 @@ impl Supervisor {
                 return Ok(false);
             }
             println!("  ○ Compiling...");
+            self.notice_public()?;
+            self.project.notice_new_inputs()?;
             let entry = self.project.write_entry(Entry::HyperDev)?;
             let mut build = self.project.spawn_build(Entry::HyperDev, &entry)?;
             let outcome = {
@@ -476,6 +520,9 @@ impl Supervisor {
                         result = &mut finish => break Some(result),
                         change = self.changes.recv() => match change {
                             Some(Change::Sources) => break None,
+                            // A `public/` that appeared or went away after
+                            // this build read the app's files.
+                            Some(Change::Public) if self.notice_public()? => break None,
                             // The server this build starts reads the `.env`
                             // files and `public/` afresh, and its reload
                             // covers both.
@@ -523,6 +570,26 @@ impl Supervisor {
             self.seen_dev = dev;
         }
         Ok(())
+    }
+
+    /// Watches what's in `public/` once it exists, and stops when it's gone.
+    /// Returns whether it appeared or went away since the last call.
+    fn notice_public(&mut self) -> Result<bool> {
+        let public = self.project.dir.join("public");
+        let exists = public.is_dir();
+        if exists == self.public_watched {
+            return Ok(false);
+        }
+        if exists {
+            self.watcher
+                .watch(&public, RecursiveMode::Recursive)
+                .with_context(|| format!("couldn't watch {}", public.display()))?;
+        } else {
+            // The watch may have ended with the folder.
+            let _ = self.watcher.unwatch(&public);
+        }
+        self.public_watched = exists;
+        Ok(true)
     }
 
     /// Restarts the server without a build, so it reads the `.env` files

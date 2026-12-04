@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{
     CLIENT_PATH, Dev, EVENTS_PATH, EventStream, add_public_files, assert_serves_public_files,
-    dev_script, get, new_app, write_home_page,
+    dev_script, get, get_bytes, new_app, write_home_page,
 };
 
 /// The time between the saves of a burst: long enough for each to arrive as
@@ -130,4 +130,51 @@ fn public_files_are_served_live_and_an_edit_reloads_without_a_build() {
     let (head, body) = get(dev.port, "/robots.txt");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(body, "User-agent: edited\n");
+}
+
+#[test]
+fn a_public_folder_created_while_dev_runs_is_served_and_watched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "new_public");
+    let dev = Dev::start(&app);
+    let (head, _) = get(dev.port, "/logo.png");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+
+    // A new `public/` rebuilds, so build.rs checks the pages against it.
+    std::fs::create_dir(app.join("public")).unwrap();
+    std::fs::write(app.join("public/logo.png"), b"\x89PNG").unwrap();
+    dev.wait_for_line(|l| l.contains("Compiled in"));
+    let (head, body) = get_bytes(dev.port, "/logo.png");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, b"\x89PNG");
+
+    // It's watched from now on: an edit in it reloads open tabs.
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
+    std::fs::write(app.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    let line = dev.wait_for_line(|l| l.contains("Compiling") || l.contains("public/"));
+    assert!(
+        !line.contains("Compiling"),
+        "a public/ edit started a build: {line}"
+    );
+    assert!(tab.next().starts_with("event: reload\n"));
+}
+
+#[test]
+fn a_public_folder_created_while_dev_runs_is_checked_against_the_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "clashing_public");
+    std::fs::create_dir_all(app.join("app/about")).unwrap();
+    std::fs::write(
+        app.join("app/about/page.rs"),
+        "use next::{View, rsx};\n\npub fn page() -> impl View {\n    rsx! { h1 { \"About\" } }\n}\n",
+    )
+    .unwrap();
+    let dev = Dev::start(&app);
+
+    std::fs::create_dir(app.join("public")).unwrap();
+    std::fs::write(app.join("public/about"), "a file").unwrap();
+    dev.wait_for_line(|l| l.contains("Compiling"));
+    let (head, body) = get(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(body.contains("both serve `/about`"), "{body}");
 }

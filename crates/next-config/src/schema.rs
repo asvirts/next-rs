@@ -3,9 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, de::value::MapAccessDeserializer};
+
+use crate::diagnostic::did_you_mean;
 
 /// The App config: what `next.toml` says.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -76,11 +79,54 @@ impl Adapter {
     }
 }
 
+impl Adapter {
+    /// Every Adapter, in the order they're listed to app developers.
+    pub const ALL: [Adapter; 4] = [
+        Adapter::Hyper,
+        Adapter::Vercel,
+        Adapter::Cloudflare,
+        Adapter::Static,
+    ];
+}
+
 impl fmt::Display for Adapter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
 }
+
+/// Parses an Adapter's name as `next.toml` and `cargo next build --adapter`
+/// write it.
+impl FromStr for Adapter {
+    type Err = UnknownAdapter;
+
+    fn from_str(name: &str) -> Result<Self, UnknownAdapter> {
+        Adapter::ALL
+            .into_iter()
+            .find(|adapter| adapter.name() == name)
+            .ok_or_else(|| UnknownAdapter(name.to_owned()))
+    }
+}
+
+/// A name that is no Adapter's, from [`Adapter::from_str`]. Its message
+/// gets a did-you-mean, as `next.toml`'s diagnostics do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownAdapter(String);
+
+impl fmt::Display for UnknownAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = Adapter::ALL.map(Adapter::name);
+        match did_you_mean(&self.0, &names) {
+            Some(name) => write!(f, "unknown Adapter `{}`; did you mean `{name}`?", self.0),
+            None => {
+                let list = names.map(|name| format!("`{name}`")).join(", ");
+                write!(f, "unknown Adapter `{}`; expected one of {list}", self.0)
+            }
+        }
+    }
+}
+
+impl std::error::Error for UnknownAdapter {}
 
 /// `adapter`: which Adapter, and each Adapter's options.
 ///

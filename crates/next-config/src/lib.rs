@@ -19,7 +19,7 @@ use std::path::Path;
 pub use diagnostic::Diagnostic;
 pub use schema::{
     Adapter, AdapterConfig, CacheLife, Config, Css, Dev, HeaderRule, Hyper, RedirectRule,
-    RewriteRule, StaleTimes, Vercel,
+    RewriteRule, StaleTimes, UnknownAdapter, Vercel,
 };
 
 /// The App config's file name, in the app's folder beside `Cargo.toml`.

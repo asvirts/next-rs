@@ -7,7 +7,9 @@ mod common;
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 
-use common::{BUILDING, Dev, Start, cargo, cargo_next, free_port, get, header, new_app};
+use common::{
+    BUILDING, Dev, HyperOutputLock, Start, cargo, cargo_next, free_port, get, header, new_app,
+};
 
 /// The diagnostic for [`TYPO`], as every command prints it.
 const DIAGNOSTIC: &str = "next.toml:1:1: unknown key `trailing_slashes`; did you mean \
@@ -163,4 +165,138 @@ fn start_serves_with_trailing_slash_and_search_params() {
     let (head, body) = get(server.port, "/search/?q=a+b%21");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains(r#"<p id="q">a b!</p>"#), "{body}");
+}
+
+#[test]
+fn an_adapter_that_arrives_later_fails_build_and_adapter_overrides_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "adapter");
+    let _hyper_output = HyperOutputLock::acquire();
+
+    for adapter in ["vercel", "cloudflare", "static"] {
+        write_config(&app, &format!("adapter = \"{adapter}\"\n"));
+        let printed = fails(&app, &["build"]);
+        assert!(
+            printed.contains(&format!(
+                "error: the `{adapter}` Adapter arrives in a later version of next.rs"
+            )),
+            "{printed}"
+        );
+        assert!(!printed.contains(BUILDING), "{printed}");
+    }
+
+    // `--adapter` wins over next.toml, both ways.
+    let out = cargo_next(&app, &["build", "--adapter", "hyper"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "build failed:\n{stderr}");
+    assert!(stderr.contains(BUILDING), "{stderr}");
+
+    write_config(&app, "adapter = \"hyper\"\n");
+    let printed = fails(&app, &["build", "--adapter", "vercel"]);
+    assert!(
+        printed.contains("the `vercel` Adapter arrives in a later version"),
+        "{printed}"
+    );
+
+    // A name that is no Adapter's gets a did-you-mean.
+    let printed = fails(&app, &["build", "--adapter", "vercell"]);
+    assert!(
+        printed.contains("unknown Adapter `vercell`; did you mean `vercel`?"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_next_toml_created_while_dev_runs_takes_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "new_config");
+    std::fs::remove_file(app.join("next.toml")).unwrap();
+    add_about_page(&app);
+    let dev = Dev::start(&app);
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+    write_config(&app, "trailing_slash = true\n");
+    dev.wait_for_line(|l| l.contains("Compiled in"));
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 308"), "{head}");
+    assert_eq!(header(&head, "location"), Some("/about/"));
+
+    // It's watched from now on.
+    write_config(&app, "trailing_slash = false\n");
+    dev.wait_for_line(|l| l.contains("Compiled in"));
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+/// Runs plain `cargo build` in `app` and returns whether it ran the app's
+/// build.rs.
+fn cargo_build_reran_build_rs(app: &Path) -> bool {
+    // Uncoloured whatever CARGO_TERM_COLOR says (CI sets `always`), or each
+    // line starts with an escape code instead of "Running".
+    let out = cargo(app, &["build", "--verbose", "--color", "never"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the build failed:\n{stderr}");
+    // The line that runs the compiled script, whose name depends on cargo's
+    // version; not the one that compiles it.
+    stderr.lines().any(|l| {
+        l.trim_start().starts_with("Running")
+            && (l.ends_with("build-script-build`") || l.ends_with("build_script_build`"))
+    })
+}
+
+#[test]
+fn plain_cargo_build_reruns_build_rs_only_when_something_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "rerun");
+    let _hyper_output = HyperOutputLock::acquire();
+
+    // With no `public/`, and with one.
+    cargo_build_reran_build_rs(&app);
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+    std::fs::create_dir(app.join("public")).unwrap();
+    std::fs::write(app.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    // Under plain cargo, a `public/` created later is picked up at the next
+    // change to `app/`.
+    write_page(
+        &app,
+        "app/page.rs",
+        &std::fs::read_to_string(app.join("app/page.rs")).unwrap(),
+    );
+    assert!(cargo_build_reran_build_rs(&app));
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+
+    // `cargo next` noticing a new file makes the next plain build rerun it
+    // once, and no more: they don't keep rerunning each other's.
+    std::fs::remove_file(app.join("next.toml")).unwrap();
+    assert!(cargo_build_reran_build_rs(&app));
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    write_config(&app, "trailing_slash = true\n");
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(cargo_build_reran_build_rs(&app));
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !cargo_build_reran_build_rs(&app),
+        "cargo next build made it rerun"
+    );
 }

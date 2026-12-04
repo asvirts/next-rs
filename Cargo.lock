@@ -95,6 +95,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "next-config",
+ "next-hyper",
  "next-server",
  "next-test",
  "notify",
