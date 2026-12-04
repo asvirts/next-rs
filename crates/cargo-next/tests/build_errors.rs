@@ -146,6 +146,30 @@ fn a_page_with_no_root_layout_fails_the_build() {
 }
 
 #[test]
+fn a_loading_state_with_no_root_layout_above_it_fails_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "loadinglayout");
+    // The root layout moves into a Route group, so `app/loading.rs` has
+    // none at or above it.
+    for file in ["layout.rs", "page.rs"] {
+        let to = app.join("app/(site)").join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(app.join("app").join(file), to).unwrap();
+    }
+    write(
+        &app,
+        "app/loading.rs",
+        "use next::{View, rsx};\n\npub fn loading() -> impl View {\n    rsx! { p { \"Loading…\" } }\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "missing root layout"),
+        &["app/loading.rs"],
+    );
+}
+
+#[test]
 fn a_page_and_a_public_file_at_the_same_url_fail_the_build() {
     let tmp = tempfile::tempdir().unwrap();
     let app = app_with_pages(tmp.path(), "clash", &["app/about/page.rs"]);
@@ -187,7 +211,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "later");
     let files = [
-        "app/loading.rs",
         "app/error.rs",
         "app/not_found.rs",
         "app/global_error.rs",
@@ -203,18 +226,18 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
         write(&app, file, "");
     }
     // A private folder isn't routed, so its files are plain modules.
-    write(&app, "app/_lib/loading.rs", "");
+    write(&app, "app/_lib/error.rs", "");
 
     let stderr = build_fails(&app);
     for file in files {
         let line = error_line(&stderr, &native(file));
         assert!(line.contains("not supported yet"), "{line}");
     }
-    assert!(!stderr.contains(&native("app/_lib/loading.rs")), "{stderr}");
+    assert!(!stderr.contains(&native("app/_lib/error.rs")), "{stderr}");
 }
 
 #[test]
-fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_it_accepts() {
+fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_accepts() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "signatures");
     write(
@@ -227,6 +250,11 @@ fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_i
         "app/blog/layout.rs",
         "use next::{View, rsx};\n\npub fn layout() -> impl View {\n    rsx! { main {} }\n}\n",
     );
+    write(
+        &app,
+        "app/blog/loading.rs",
+        "use next::{View, rsx};\n\npub fn loading(label: &str) -> impl View {\n    rsx! { p { {label} } }\n}\n",
+    );
 
     let stderr = build_fails(&app);
     names_files(
@@ -237,6 +265,10 @@ fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_i
         error_line(&stderr, "has a `layout` fn next.rs can't call"),
         &["app/blog/layout.rs"],
     );
+    names_files(
+        error_line(&stderr, "has a `loading` fn next.rs can't call"),
+        &["app/blog/loading.rs"],
+    );
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -244,6 +276,8 @@ fn a_page_or_layout_with_the_wrong_signature_names_its_file_and_the_signatures_i
         "pub fn layout(params: Params, children: Children) -> impl View",
         "a page that can fail returns `next::Result<impl View>` instead",
         "a layout that can fail returns `next::Result<impl View>` instead",
+        "pub fn loading() -> impl View",
+        "a loading state that can fail returns `next::Result<impl View>` instead",
     ] {
         assert!(
             stderr.contains(signature),

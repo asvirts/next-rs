@@ -136,7 +136,7 @@ mod tests {
             "layout.rs",
             "@modal/page.rs",
             "(.)photo/page.rs",
-            "blog/loading.rs",
+            "blog/error.rs",
         ]);
         std::fs::write(dir.path().join("middleware.rs"), "").unwrap();
         let err = generate(&dir.path().join("app")).unwrap_err();
@@ -144,7 +144,7 @@ mod tests {
         assert!(err.contains("parallel routes"), "{err}");
         assert!(err.contains("intercepting routes"), "{err}");
         assert!(
-            err.contains("`loading.rs` (loading states) is not supported yet"),
+            err.contains("`error.rs` (Error boundaries) is not supported yet"),
             "{err}"
         );
         assert!(
@@ -167,6 +167,19 @@ mod tests {
         std::fs::write(dir.path().join("app/page.rs"), "").unwrap();
         let err = generate(&dir.path().join("app")).unwrap_err();
         assert!(err.contains("missing root layout"), "{err}");
+    }
+
+    #[test]
+    fn a_loading_state_with_no_root_layout_at_or_above_it_is_an_error() {
+        let dir = app(&["(site)/layout.rs", "(site)/page.rs", "loading.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("missing root layout"), "{err}");
+        assert!(err.contains("loading.rs"), "{err}");
+
+        // In the Segment of the root layout, it renders inside that layout.
+        let dir = app(&["layout.rs", "loading.rs", "blog/loading.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
     }
 
     #[test]

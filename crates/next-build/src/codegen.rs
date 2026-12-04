@@ -13,7 +13,10 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 2] = ["layout", "page"];
+const ROUTE_FILES: [&str; 3] = ["layout", "loading", "page"];
+
+/// The Route files whose fn may take its Segment's `Params`.
+const TAKES_PARAMS: [&str; 2] = ["layout", "page"];
 
 /// One part of a page's URL.
 #[derive(Debug, Clone)]
@@ -93,8 +96,8 @@ struct Page {
     segments: Vec<Segment>,
     /// The module path of its `page` module.
     module: Vec<String>,
-    /// Its layouts, from the root down.
-    layouts: Vec<Layout>,
+    /// The regions of the Segments it's in, from the root down.
+    regions: Vec<Region>,
     variant: String,
 }
 
@@ -104,13 +107,23 @@ impl Page {
     }
 }
 
-/// A layout above a page.
+/// A Segment's region: what the Route files of one folder above a page wrap
+/// around everything below it. Only folders with such a file have one.
+///
+/// The nesting copies Next's. From the outside in: the Segment's layout,
+/// then its Error boundary (`error.rs`, still to come), then its loading
+/// Suspense boundary (`loading.rs`), then its not-found boundaries (still to
+/// come), then the page or the next Segment's region.
 #[derive(Clone)]
-struct Layout {
-    /// The module path of its `layout` module.
-    module: Vec<String>,
+struct Region {
+    /// The module path of the folder.
+    folder: Vec<String>,
     /// How many of the page's params its Segment's `Params` holds.
     params: usize,
+    /// Whether it has a `layout.rs`.
+    layout: bool,
+    /// Whether it has a `loading.rs`.
+    loading: bool,
 }
 
 pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, String> {
@@ -212,17 +225,22 @@ fn write_modules(
     Ok(())
 }
 
-/// The module a page or layout is called through, so that a fn with the wrong
-/// signature is reported against its Route `file`, with the signatures it
-/// accepts, rather than only against generated code.
+/// The module a Route file's fn is called through, so that a fn with the
+/// wrong signature is reported against its Route `file`, with the signatures
+/// it accepts, rather than only against generated code.
 fn write_route_file_check(stem: &str, file: &Path, indent: &str, code: &mut String) {
     // Braces are format placeholders in a diagnostic message.
     let file = path_str(file).replace('{', "{{").replace('}', "}}");
     let message = format!("`{file}` has a `{stem}` fn next.rs can't call");
+    let params = if TAKES_PARAMS.contains(&stem) {
+        " super::Params,"
+    } else {
+        ""
+    };
     writeln!(
         code,
         "{indent}#[cfg(not(next_islands))]\n\
-         {indent}::next::server::__private::{stem}_fn!(__next_{stem}, super::Params, {message:?});"
+         {indent}::next::server::__private::{stem}_fn!(__next_{stem},{params} {message:?});"
     )
     .unwrap();
 }
@@ -231,7 +249,7 @@ fn collect_pages(
     folder: &Folder,
     segments: &[Segment],
     module: &[String],
-    layouts: &[Layout],
+    regions: &[Region],
     pages: &mut Vec<Page>,
 ) -> Result<(), String> {
     let mut segments = segments.to_vec();
@@ -252,20 +270,26 @@ fn collect_pages(
         }
     }
 
-    let mut layouts = layouts.to_vec();
-    if folder.file("layout").is_some() {
-        layouts.push(Layout {
-            module: child_path(module, "layout"),
-            params: params(&segments).count(),
-        });
+    let mut regions = regions.to_vec();
+    let region = Region {
+        folder: module.to_vec(),
+        params: params(&segments).count(),
+        layout: folder.file("layout").is_some(),
+        loading: folder.file("loading").is_some(),
+    };
+    if region.layout || region.loading {
+        regions.push(region);
+    }
+    let has_root_layout = regions.iter().any(|r| r.layout);
+    // Every boundary renders inside a complete document, as a page does.
+    if let Some(file) = folder.file("loading")
+        && !has_root_layout
+    {
+        return Err(missing_root_layout(file, "loading state"));
     }
     if let Some(file) = folder.file("page") {
-        if layouts.is_empty() {
-            return Err(format!(
-                "missing root layout for {}; every page needs a `layout.rs` that renders \
-                 `html` and `body` above it, in `app/` or in its Route group",
-                file.display()
-            ));
+        if !has_root_layout {
+            return Err(missing_root_layout(file, "page"));
         }
         let last = segments.len().saturating_sub(1);
         if segments[..last]
@@ -291,7 +315,7 @@ fn collect_pages(
             file: file.to_owned(),
             segments: segments.clone(),
             module: child_path(module, "page"),
-            layouts: layouts.clone(),
+            regions: regions.clone(),
             variant,
         });
     }
@@ -299,7 +323,7 @@ fn collect_pages(
     for child in &folder.folders {
         let child_module = names::module(&child.name).ok_or_else(|| unnamable(&child.path))?;
         let child_module = child_path(module, &child_module);
-        collect_pages(child, &segments, &child_module, &layouts, pages)?;
+        collect_pages(child, &segments, &child_module, &regions, pages)?;
     }
     Ok(())
 }
@@ -499,18 +523,28 @@ fn write_app(pages: &[Page], code: &mut String) {
     };
     let mut arms = String::new();
     for page in pages {
-        let page_params = params_value(&page.module, page.params().map(clone));
+        let page_folder = folder(&page.module);
+        let page_params = params_value(&page_folder, page.params().map(clone));
         let mut calls = vec![format!(
-            "{folder}::__next_page::call({folder}::page::page, {page_params})",
-            folder = folder(&page.module)
+            "{page_folder}::__next_page::call({page_folder}::page::page, {page_params})"
         )];
-        for layout in page.layouts.iter().rev() {
-            let layout_params =
-                params_value(&layout.module, page.params().take(layout.params).map(clone));
-            calls.push(format!(
-                "{folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children)",
-                folder = folder(&layout.module)
-            ));
+        // Each region wraps the `children` the one below it returned, from
+        // the inside out (see `Region`).
+        for region in page.regions.iter().rev() {
+            let folder = region.folder.join("::");
+            if region.loading {
+                calls.push(format!(
+                    "::next::server::__private::loading_boundary(\
+                     {folder}::__next_loading::call({folder}::loading::loading), children)"
+                ));
+            }
+            if region.layout {
+                let layout_params =
+                    params_value(&folder, page.params().take(region.params).map(clone));
+                calls.push(format!(
+                    "{folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children)"
+                ));
+            }
         }
         let (root, inner) = calls.split_last().expect("a page is always started");
         let mut body = String::new();
@@ -535,9 +569,9 @@ fn write_app(pages: &[Page], code: &mut String) {
          let route = Route::parse(path)?;\n        \
          ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
          }})\n}}\n\n\
-         /// Starts a page, then its layouts from the innermost out, each wrapping the\n\
-         /// `Children` of the one before and given its Segment's `Params`. They all\n\
-         /// run concurrently.\n\
+         /// Starts a page, then its Segments' regions from the innermost out: each\n\
+         /// loading boundary and layout wraps the `Children` of the one before, and\n\
+         /// each layout is given its Segment's `Params`. They all run concurrently.\n\
          #[cfg(not(next_islands))]\n\
          fn __next_render(route: Route, parts: &mut ::next::view::Render) -> ::next::Children {{\n    \
          match route {{\n{arms}    }}\n}}\n"
@@ -545,11 +579,11 @@ fn write_app(pages: &[Page], code: &mut String) {
     .unwrap();
 }
 
-/// The `Params` value of the folder holding the Route file `module`, from
-/// its `fields` (`name: value`).
-fn params_value(module: &[String], fields: impl Iterator<Item = String>) -> String {
+/// The `Params` value of the folder module `folder`, from its `fields`
+/// (`name: value`).
+fn params_value(folder: &str, fields: impl Iterator<Item = String>) -> String {
     let fields: Vec<String> = fields.collect();
-    format!("{}::Params {{ {} }}", folder(module), fields.join(", "))
+    format!("{folder}::Params {{ {} }}", fields.join(", "))
 }
 
 /// The module path of the folder holding the Route file `module`.
@@ -605,6 +639,16 @@ fn child_path(parent: &[String], name: &str) -> Vec<String> {
     let mut path = parent.to_vec();
     path.push(name.to_owned());
     path
+}
+
+/// The error for a Route `file` with no root layout at or above it; `what`
+/// names the file's kind, such as `page`.
+fn missing_root_layout(file: &Path, what: &str) -> String {
+    format!(
+        "missing root layout for {}; every {what} needs a `layout.rs` that renders \
+         `html` and `body` above it, in `app/` or in its Route group",
+        file.display()
+    )
 }
 
 fn unnamable(path: &Path) -> String {
