@@ -234,7 +234,11 @@ fn a_next_toml_created_while_dev_runs_takes_effect() {
 /// Runs plain `cargo build` in `app` and returns whether it ran the app's
 /// build.rs.
 fn cargo_build_reran_build_rs(app: &Path) -> bool {
-    let out = cargo(app, &["build", "--verbose"]).output().unwrap();
+    // Uncoloured whatever CARGO_TERM_COLOR says (CI sets `always`), or each
+    // line starts with an escape code instead of "Running".
+    let out = cargo(app, &["build", "--verbose", "--color", "never"])
+        .output()
+        .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "the build failed:\n{stderr}");
     // The line that runs the compiled script, whose name depends on cargo's
