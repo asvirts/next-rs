@@ -13,10 +13,11 @@ use std::fmt::Write as _;
 
 mod error;
 mod render;
+pub mod stream;
 
 pub use error::{__set_redacted, Error, Result};
-use render::Hole;
-pub use render::{AsyncView, Awaited, IntoView, Ready, Render};
+use render::Slot;
+pub use render::{AsyncView, Awaited, IntoView, Pending, Ready, Render, Shell, suspense};
 
 /// The buffer a page is rendered into.
 ///
@@ -37,8 +38,9 @@ pub struct Html {
     head_end: Option<usize>,
     /// Where the last `</body>` written as markup starts.
     body_end: Option<usize>,
-    /// The async parts not filled in yet, each with where it goes in `buf`.
-    holes: Vec<(usize, Hole)>,
+    /// The async parts and Suspense boundaries not stitched in yet, each
+    /// with where it goes in `buf`.
+    holes: Vec<(usize, Slot)>,
     /// The first error a view failed with, if any did, with how many holes
     /// came before it, so it can be ordered against failures in the holes.
     failure: Option<(usize, Error)>,
@@ -140,6 +142,15 @@ impl Html {
     /// still to fill in.
     pub fn into_string(self) -> String {
         self.buf
+    }
+
+    /// Consumes the buffer and splits its markup just before the root
+    /// layout's `</body>`, or at the end if nothing closed a `body`: what a
+    /// streamed document sends first, and what it sends last.
+    pub fn split_at_body_end(mut self) -> (String, String) {
+        let at = self.body_end.unwrap_or(self.buf.len());
+        let tail = self.buf.split_off(at);
+        (self.buf, tail)
     }
 }
 

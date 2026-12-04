@@ -1,9 +1,15 @@
 //! The request pipeline: the trailing-slash redirect, `public/` files, page
 //! routing, the methods a page answers, and the built-in 404 and 500.
 
-use http::{Method, Response, StatusCode, Uri};
-use next_view::{Children, Html, Render, View as _, ViewFn};
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use bytes::Bytes;
+use http::{Method, Response, StatusCode, Uri};
+use next_view::{Children, Html, Pending, Render, View as _, ViewFn, stream};
+
+use crate::body::Chunks;
+use crate::context::{self, RequestContext};
 use crate::outcome::{self, Outcome};
 use crate::{App, Body, Files, Mode, dev, failure, public, responses};
 
@@ -77,16 +83,24 @@ async fn respond(
 
 /// Renders the page inside its layouts. They all run concurrently inside
 /// this one future, with no spawning, and the document comes out in order.
+///
+/// The response is committed once the Shell is ready: everything outside the
+/// Suspense boundaries whose content hasn't finished. If none is pending,
+/// the whole document is one chunk. Otherwise the Shell goes first, with
+/// those boundaries' fallbacks, and the body renders the rest as it's
+/// polled, sending each boundary's content as it finishes.
 async fn render(page: Page, mode: Mode) -> Response<Body> {
     let mut parts = Render::new();
     let root = (page.render)(&mut parts);
-    let mut out = parts
+    let (mut out, pending) = parts
         .finish(ViewFn(move |out: &mut Html| {
             out.raw("<!DOCTYPE html>");
             root.render(out);
         }))
-        .await;
-    // A page, layout or component that returned `Err` failed the whole page.
+        .await
+        .into_parts();
+    // A page, layout or component that returned `Err` outside a pending
+    // boundary failed the whole page.
     let status = match out.take_failure() {
         None => StatusCode::OK,
         // Unless it returned NotFound or a Redirect (ADR-0006).
@@ -102,11 +116,61 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
             }
         },
     };
-    // The dev script reloads an error page too, once the fix is built.
-    if mode == Mode::Development {
-        out.insert_at_body_end(&dev::script_tag());
+    if status != StatusCode::OK || pending.is_empty() {
+        // The dev script reloads an error page too, once the fix is built.
+        if mode == Mode::Development {
+            out.insert_at_body_end(&dev::script_tag());
+        }
+        return responses::document(status, out.into_string());
     }
-    responses::document(status, out.into_string())
+    // The Shell goes up to the root layout's `</body>`, with the swap
+    // function at its end, and the dev script and closing tags go last.
+    let (mut shell, mut tail) = out.split_at_body_end();
+    shell.push_str(stream::SWAP_SCRIPT);
+    if mode == Mode::Development {
+        tail.insert_str(0, &dev::script_tag());
+    }
+    let ctx = context::current().expect("a page renders inside a request");
+    responses::streamed_document(Body::stream(Streamed {
+        ctx,
+        shell: Some(shell),
+        pending,
+        tail: Some(tail),
+    }))
+}
+
+/// A streamed document's body: the Shell, each pending boundary's content as
+/// it finishes, then the end of the document. The request context is
+/// installed while the boundaries render, as it was for the request future.
+struct Streamed {
+    ctx: Arc<RequestContext>,
+    shell: Option<String>,
+    pending: Pending,
+    tail: Option<String>,
+}
+
+impl Chunks for Streamed {
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        if let Some(shell) = self.shell.take() {
+            return Poll::Ready(Some(shell.into()));
+        }
+        loop {
+            let next = {
+                let _context = context::enter(&self.ctx);
+                std::task::ready!(self.pending.poll_next(cx))
+            };
+            let Some((id, mut content)) = next else {
+                return Poll::Ready(self.tail.take().map(Into::into));
+            };
+            // The status is sent: a failed boundary keeps its fallback.
+            if let Some(error) = content.take_failure() {
+                failure::boundary_failed(error);
+                continue;
+            }
+            let chunk = stream::content_chunk(id, content.as_str());
+            return Poll::Ready(Some(chunk.into()));
+        }
+    }
 }
 
 /// Where a path that ends in `/` redirects to: the same path and query

@@ -81,9 +81,26 @@ impl<F> WithContext<F> {
     }
 }
 
+/// The request context installed for this poll, if any.
+pub(crate) fn current() -> Option<Arc<RequestContext>> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Installs `ctx` until the returned guard drops, for the length of one
+/// poll: of the request future, or of a streamed body, which renders the
+/// rest of the page after the request future has returned.
+pub(crate) fn enter(ctx: &Arc<RequestContext>) -> Restore {
+    // In production, `{error}` shows only the error's digest (ADR-0006).
+    let redacted = next_view::__set_redacted(ctx.mode == Mode::Production);
+    Restore {
+        context: CURRENT.with(|c| c.borrow_mut().replace(ctx.clone())),
+        redacted,
+    }
+}
+
 /// Restores the previous context when a poll ends, even if it panics: the
 /// request context, and whether `next::Error`'s `Display` is redacted.
-struct Restore {
+pub(crate) struct Restore {
     context: Option<Arc<RequestContext>>,
     redacted: bool,
 }
@@ -100,13 +117,7 @@ impl<F: Future> Future for WithContext<F> {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let ctx = self.ctx.clone();
-        // In production, `{error}` shows only the error's digest (ADR-0006).
-        let redacted = next_view::__set_redacted(ctx.mode == Mode::Production);
-        let _restore = Restore {
-            context: CURRENT.with(|c| c.borrow_mut().replace(ctx)),
-            redacted,
-        };
+        let _restore = enter(&self.ctx);
         self.fut.as_mut().poll(cx)
     }
 }

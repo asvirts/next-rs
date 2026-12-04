@@ -1,10 +1,18 @@
-//! Async views and the render that runs them concurrently.
+//! Async views, Suspense boundaries and the render that streams them.
 //!
 //! An async part of a page (an async page, layout or component) renders as a
 //! hole in the [`Html`]: a place in the markup that its future fills once it
-//! completes. A [`Render`] polls every hole of a page together inside the one
-//! request future, with no spawning, then stitches the markup together in
-//! document order however the holes finished.
+//! completes. A Suspense boundary renders as a slot with two parts: its
+//! fallback, which is part of the page around it, and its content, a hole of
+//! its own.
+//!
+//! A [`Render`] polls every hole of a page together inside the one request
+//! future, with no spawning. The Shell is ready once everything outside
+//! Suspense content has finished. Then [`Render::finish`] stitches it
+//! together in document order: a boundary whose content has finished too is
+//! written in place, and any other is written as its fallback between
+//! markers and left [`Pending`]. Each pending boundary's content is stitched
+//! the same way once it finishes, as a chunk of its own.
 //!
 //! The page and its layouts each start as their own part, so that every
 //! layout and the page run at once; a layout's `Children` is a hole that the
@@ -12,17 +20,25 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
-use crate::{AnyView, Children, Html, View, ViewFn};
+use crate::{AnyView, Children, Html, View, ViewFn, stream};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// A place in the markup that a future fills. Clones share it, so a layout's
 /// `Children` and the [`Render`] that drives the page below it see one hole.
 #[derive(Clone)]
-pub(crate) struct Hole(Arc<Mutex<State>>);
+pub(crate) struct Hole(Arc<Shared>);
+
+struct Shared {
+    state: Mutex<State>,
+    /// Whether some markup has placed this hole. A layout that leaves out its
+    /// `children` never places the part below it.
+    placed: AtomicBool,
+}
 
 enum State {
     /// Still running.
@@ -33,18 +49,42 @@ enum State {
     Taken,
 }
 
+/// What sits at a place in an [`Html`]'s markup until it's stitched.
+pub(crate) enum Slot {
+    /// An async part.
+    Hole(Hole),
+    /// A Suspense boundary.
+    Boundary(Boundary),
+}
+
+/// A Suspense boundary: a fallback that is part of the markup around it, and
+/// content that may finish later.
+pub(crate) struct Boundary {
+    fallback: Html,
+    content: Hole,
+}
+
 impl Hole {
     fn new(state: State) -> Self {
-        Self(Arc::new(Mutex::new(state)))
+        Self(Arc::new(Shared {
+            state: Mutex::new(state),
+            placed: AtomicBool::new(false),
+        }))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         // Polling a part's future can panic, but never with the state half
         // written: it's replaced only once the future has returned.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Polls the hole and every hole inside it. `true` once all are filled.
+    fn is_placed(&self) -> bool {
+        self.0.placed.load(Ordering::Relaxed)
+    }
+
+    /// Polls the hole and every hole inside it, Suspense content included.
+    /// `true` once the hole and every hole inside it outside Suspense
+    /// content are filled: Suspense content is driven but not waited for.
     fn poll(&self, cx: &mut Context<'_>) -> bool {
         let mut state = self.lock();
         if let State::Pending(fut) = &mut *state {
@@ -60,11 +100,22 @@ impl Hole {
         }
     }
 
-    /// The hole's markup, once it and every hole inside it are filled.
+    /// Whether [`poll`](Hole::poll) last found the hole and every hole
+    /// inside it, outside Suspense content, filled.
+    fn is_done(&self) -> bool {
+        match &*self.lock() {
+            State::Ready(html) => html.holes_done(),
+            State::Taken => true,
+            State::Pending(_) => false,
+        }
+    }
+
+    /// The hole's markup, once it and every hole inside it outside Suspense
+    /// content are filled.
     fn take(&self) -> Html {
         match std::mem::replace(&mut *self.lock(), State::Taken) {
             State::Ready(html) => html,
-            State::Pending(_) => unreachable!("a hole is taken only once the render has finished"),
+            State::Pending(_) => unreachable!("a hole is taken only once it has finished"),
             State::Taken => unreachable!("a hole is placed in the document once"),
         }
     }
@@ -73,33 +124,73 @@ impl Hole {
 impl Html {
     /// Leaves a hole here that `hole`'s markup fills once it's ready.
     pub(crate) fn place(&mut self, hole: Hole) {
-        self.holes.push((self.buf.len(), hole));
+        hole.0.placed.store(true, Ordering::Relaxed);
+        self.holes.push((self.buf.len(), Slot::Hole(hole)));
     }
 
-    /// Polls every hole in this markup. `true` once all are filled.
+    /// Leaves a Suspense boundary here.
+    pub(crate) fn place_boundary(&mut self, fallback: Html, content: Html) {
+        let content = Hole::new(State::Ready(content));
+        self.holes.push((
+            self.buf.len(),
+            Slot::Boundary(Boundary { fallback, content }),
+        ));
+    }
+
+    /// Polls every hole in this markup, Suspense content included. `true`
+    /// once all outside Suspense content are filled.
     fn poll_holes(&mut self, cx: &mut Context<'_>) -> bool {
         // Every hole is polled on every wake, whichever woke: simple, and the
-        // parts of one page are few. Streaming can poll only the woken ones.
+        // parts of one page are few.
         let mut done = true;
-        for (_, hole) in &self.holes {
-            done &= hole.poll(cx);
+        for (_, slot) in &mut self.holes {
+            match slot {
+                Slot::Hole(hole) => done &= hole.poll(cx),
+                Slot::Boundary(boundary) => {
+                    done &= boundary.fallback.poll_holes(cx);
+                    boundary.content.poll(cx);
+                }
+            }
         }
         done
     }
 
+    /// Whether every hole in this markup outside Suspense content is filled.
+    fn holes_done(&self) -> bool {
+        self.holes.iter().all(|(_, slot)| match slot {
+            Slot::Hole(hole) => hole.is_done(),
+            Slot::Boundary(boundary) => boundary.fallback.holes_done(),
+        })
+    }
+
     /// Appends this markup to `out` with every hole filled in, keeping the
     /// framework's insertion points at the last `</head>` and `</body>`
-    /// written as markup, and the first failure in document order.
-    fn stitch_into(mut self, out: &mut Html) {
+    /// written as markup, and the first failure in document order. A
+    /// Suspense boundary whose content has finished is written in place;
+    /// any other is written as its fallback between markers, and its content
+    /// is added to `pending`.
+    fn stitch_into(mut self, out: &mut Html, pending: &mut Pending) {
         let holes = std::mem::take(&mut self.holes);
         let mut failure = self.failure.take();
         let mut from = 0;
-        for (i, (at, hole)) in holes.into_iter().enumerate() {
+        for (i, (at, slot)) in holes.into_iter().enumerate() {
             self.copy_into(from..at, out);
             if failure.as_ref().is_some_and(|(before, _)| *before <= i) {
                 out.fail(failure.take().unwrap().1);
             }
-            hole.take().stitch_into(out);
+            match slot {
+                Slot::Hole(hole) => hole.take().stitch_into(out, pending),
+                Slot::Boundary(Boundary { fallback, content }) => {
+                    if content.is_done() {
+                        content.take().stitch_into(out, pending);
+                    } else {
+                        let id = pending.add(content);
+                        out.raw(&stream::boundary_start(id));
+                        fallback.stitch_into(out, pending);
+                        out.raw(&stream::boundary_end(id));
+                    }
+                }
+            }
             from = at;
         }
         self.copy_into(from..self.buf.len(), out);
@@ -154,6 +245,22 @@ where
             html
         }))));
     }
+}
+
+/// A Suspense boundary around `children`, showing `fallback` until they have
+/// finished: what `next::Suspense` renders.
+///
+/// If the children finish before the Shell is sent, they're written in place
+/// and the fallback is never sent. Otherwise the Shell carries the fallback,
+/// and the children follow later in the same response.
+pub fn suspense(fallback: AnyView, children: Children) -> impl View {
+    ViewFn(move |out: &mut Html| {
+        let mut fallback_html = Html::new();
+        fallback.render(&mut fallback_html);
+        let mut content = Html::new();
+        children.render(&mut content);
+        out.place_boundary(fallback_html, content);
+    })
 }
 
 /// What a page, a layout or an async component returns: a [`View`], or a
@@ -222,9 +329,10 @@ impl Render {
         AnyView::new(ViewFn(move |out: &mut Html| out.place(hole)))
     }
 
-    /// Waits until every part has rendered and returns `root`'s markup, which
-    /// holds them, in document order.
-    pub fn finish(self, root: impl View) -> impl Future<Output = Html> + Send {
+    /// Waits until the Shell is ready (every part outside Suspense content
+    /// has rendered) and returns it: `root`'s markup in document order, with
+    /// the Suspense boundaries that haven't finished left [`Pending`].
+    pub fn finish(self, root: impl View) -> impl Future<Output = Shell> + Send {
         let mut html = Html::new();
         root.render(&mut html);
         Finish {
@@ -248,21 +356,122 @@ struct Finish {
 }
 
 impl Future for Finish {
-    type Output = Html;
+    type Output = Shell;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Html> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shell> {
         let this = &mut *self;
         let html = this.html.as_mut().expect("polled after it finished");
         let mut done = html.poll_holes(cx);
         for part in &this.parts {
-            done &= part.poll(cx);
+            let part_done = part.poll(cx);
+            // A placed part is waited for where it's placed, which may be
+            // inside Suspense content. One that's never placed is still
+            // waited for, as the page below a layout always runs.
+            if !part.is_placed() {
+                done &= part_done;
+            }
         }
         if !done {
             return Poll::Pending;
         }
+        let mut shell = Html::new();
+        let mut pending = Pending::default();
+        this.html
+            .take()
+            .unwrap()
+            .stitch_into(&mut shell, &mut pending);
+        Poll::Ready(Shell {
+            html: shell,
+            pending,
+        })
+    }
+}
+
+/// A page's Shell: everything outside its Suspense boundaries, with the
+/// fallbacks of those that hadn't finished in their place, and those
+/// boundaries' content still to come.
+pub struct Shell {
+    html: Html,
+    pending: Pending,
+}
+
+impl Shell {
+    /// The Shell's markup.
+    pub fn html_mut(&mut self) -> &mut Html {
+        &mut self.html
+    }
+
+    /// The Shell's markup and the boundaries still to come.
+    pub fn into_parts(self) -> (Html, Pending) {
+        (self.html, self.pending)
+    }
+}
+
+impl std::fmt::Debug for Shell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shell")
+            .field("html", &self.html)
+            .field("pending", &self.pending)
+            .finish()
+    }
+}
+
+/// The Suspense boundaries whose content hadn't finished when the markup
+/// around them was written. Polling it drives their content on, and gives
+/// back each boundary's content once it finishes.
+#[derive(Default)]
+pub struct Pending {
+    /// Each boundary's ID, as its markers in the markup carry it, with its
+    /// content, in the order they were written.
+    boundaries: Vec<(usize, Hole)>,
+    next_id: usize,
+}
+
+impl Pending {
+    /// Whether nothing is left to come.
+    pub fn is_empty(&self) -> bool {
+        self.boundaries.is_empty()
+    }
+
+    fn add(&mut self, content: Hole) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.boundaries.push((id, content));
+        id
+    }
+
+    /// Polls every pending boundary's content, and returns a boundary's ID
+    /// and its content's markup once it has finished, outside its own nested
+    /// boundaries. Nested boundaries that haven't finished are written as
+    /// their fallbacks between markers and become pending in turn, after it.
+    /// `None` once nothing is left.
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, Html)>> {
+        if self.boundaries.is_empty() {
+            return Poll::Ready(None);
+        }
+        // Poll them all, so that each makes progress, then hand back the
+        // first that has finished. The others are found on the next call.
+        let mut finished = None;
+        for (i, (_, content)) in self.boundaries.iter().enumerate() {
+            if content.poll(cx) && finished.is_none() {
+                finished = Some(i);
+            }
+        }
+        let Some(i) = finished else {
+            return Poll::Pending;
+        };
+        let (id, content) = self.boundaries.remove(i);
         let mut out = Html::new();
-        this.html.take().unwrap().stitch_into(&mut out);
-        Poll::Ready(out)
+        content.take().stitch_into(&mut out, self);
+        Poll::Ready(Some((id, out)))
+    }
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("boundaries", &self.boundaries.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -280,6 +489,59 @@ mod tests {
         }
     }
 
+    /// A future that's pending until its gate opens.
+    fn gated(gate: &Arc<AtomicBool>, markup: &'static str) -> AnyView {
+        let gate = gate.clone();
+        AnyView::new(AsyncView::new(std::future::poll_fn(move |_| {
+            if gate.load(Ordering::Relaxed) {
+                Poll::Ready(ViewFn(move |out: &mut Html| out.raw(markup)))
+            } else {
+                Poll::Pending
+            }
+        })))
+    }
+
+    fn boundary(gate: &Arc<AtomicBool>, fallback: &'static str, markup: &'static str) -> AnyView {
+        AnyView::new(suspense(
+            AnyView::new(ViewFn(move |out: &mut Html| out.raw(fallback))),
+            gated(gate, markup),
+        ))
+    }
+
+    #[test]
+    fn a_pending_boundary_leaves_its_fallback_in_the_shell_and_streams_its_content() {
+        let (a, b) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let page = ViewFn({
+            let (a, b) = (a.clone(), b.clone());
+            move |out: &mut Html| {
+                out.raw("<main>");
+                boundary(&a, "a…", "A").render(out);
+                boundary(&b, "b…", "B").render(out);
+                out.raw("</main>");
+            }
+        });
+        let (html, mut pending) = block_on(Render::new().finish(page)).into_parts();
+        assert_eq!(
+            html.as_str(),
+            format!(
+                "<main>{}a…{}B</main>",
+                stream::boundary_start(0),
+                stream::boundary_end(0)
+            )
+        );
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(pending.poll_next(&mut cx).is_pending());
+        a.store(true, Ordering::Relaxed);
+        let Poll::Ready(Some((0, content))) = pending.poll_next(&mut cx) else {
+            panic!("boundary 0 should have finished");
+        };
+        assert_eq!(content.as_str(), "A");
+        assert!(matches!(pending.poll_next(&mut cx), Poll::Ready(None)));
+    }
+
     #[test]
     fn insertion_points_follow_an_async_root_layout_into_the_document() {
         let mut parts = Render::new();
@@ -291,10 +553,12 @@ mod tests {
                 out.raw("</body></html>");
             })
         }));
-        let mut html = block_on(parts.finish(ViewFn(move |out: &mut Html| {
+        let (mut html, pending) = block_on(parts.finish(ViewFn(move |out: &mut Html| {
             out.raw("<!DOCTYPE html>");
             layout.render(out);
-        })));
+        })))
+        .into_parts();
+        assert!(pending.is_empty());
         html.insert_at_head_end("<link>");
         html.insert_at_body_end("<script></script>");
         assert_eq!(
