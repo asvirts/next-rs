@@ -8,12 +8,12 @@ mod common;
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{
-    CLIENT_PATH, Dev, EVENTS_PATH, EventStream, Start, cargo, dev_script, fixture, get, header,
+    CLIENT_PATH, Dev, EVENTS_PATH, EventStream, Start, browser_dom, cargo, chrome, dev_script,
+    fixture, get, header,
 };
 
 /// How long `/slow`'s boundary takes, less a margin for scheduling.
@@ -145,31 +145,6 @@ fn dev_streams_through_its_proxy_and_its_script_still_connects() {
     EventStream::open(dev.port, EVENTS_PATH);
 }
 
-/// Where headless Chrome is, if it's installed: `$CHROME`, then the usual
-/// places.
-fn chrome() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("CHROME") {
-        return Some(path.into());
-    }
-    let mac = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-    if mac.is_file() {
-        return Some(mac.into());
-    }
-    [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-    ]
-    .into_iter()
-    .find_map(|name| {
-        let out = Command::new("which").arg(name).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
-    })
-}
-
 /// A document with its scripts left out, parsed and printed the same way
 /// whichever way its markup was written.
 fn normalized(markup: &str) -> String {
@@ -179,30 +154,6 @@ fn normalized(markup: &str) -> String {
         markup.replace_range(start..end, "");
     }
     next_test::Document::parse(&markup).to_string()
-}
-
-/// Chrome's DOM for `path` once `server` has streamed it and every swap has
-/// run, as headless Chrome dumps it.
-fn browser_dom(chrome: &Path, profile: &Path, server: &Start, path: &str) -> String {
-    let out = Command::new(chrome)
-        .args([
-            "--headless",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--virtual-time-budget=5000",
-            "--dump-dom",
-        ])
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg(format!("http://127.0.0.1:{}{path}", server.port))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "chrome failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
 }
 
 #[test]

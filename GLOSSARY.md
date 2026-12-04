@@ -130,6 +130,10 @@ _Avoid_: 404 page, not-found handler
 A NotFound, Forbidden, Unauthorized, Redirect or failure that Suspense content returns after the Shell was sent, when the status can no longer change. The nearest boundary that handles it replaces its region in the browser, marked `noindex` for NotFound, Forbidden and Unauthorized; one no boundary handles replaces the contents of `body` with `app/global_error.rs` or a built-in page, and a Redirect sends the browser to its target, with or without JS.
 _Avoid_: Streaming error, late error
 
+**Metadata**:
+What a layout's or page's optional `metadata` export returns for the document's `<head>`: title, description, robots, canonical URL, Open Graph and Twitter tags. A page's layouts and the page are merged from the root down, a layout's title template filling in the titles below it, and the Shell waits for all of them.
+_Avoid_: Head, SEO tags, meta tags
+
 **Soft navigation**:
 Moving to another page of the app without a full page load: only the parts of the page below the layouts the two pages share are replaced, and islands in those layouts keep their state.
 _Avoid_: Client-side navigation, SPA navigation

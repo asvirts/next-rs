@@ -260,12 +260,15 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
     write(
         &app,
         "app/blog/[slug]/page.rs",
-        "use next::{View, rsx};\n\npub fn page(slug: u32) -> impl View {\n    rsx! { h1 { {slug} } }\n}\n",
+        "use next::{Metadata, View, rsx};\n\npub fn page(slug: u32) -> impl View {\n    rsx! { h1 { {slug} } }\n}\n\n\
+         pub fn metadata(slug: u32) -> Metadata {\n    Metadata { title: Some(slug.to_string().into()), ..Default::default() }\n}\n",
     );
+    // A title where the whole Metadata goes.
     write(
         &app,
         "app/blog/layout.rs",
-        "use next::{View, rsx};\n\npub fn layout() -> impl View {\n    rsx! { main {} }\n}\n",
+        "use next::{View, rsx};\n\npub fn layout() -> impl View {\n    rsx! { main {} }\n}\n\n\
+         pub fn metadata() -> String {\n    \"Blog\".into()\n}\n",
     );
     write(
         &app,
@@ -336,6 +339,10 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         error_line(&stderr, "has an `unauthorized` fn next.rs can't call"),
         &["app/blog/unauthorized.rs"],
     );
+    for file in ["app/blog/[slug]/page.rs", "app/blog/layout.rs"] {
+        let needle = format!("`{}` has a `metadata` fn next.rs can't call", native(file));
+        error_line(&stderr, &needle);
+    }
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -355,6 +362,9 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "a forbidden page that can fail returns `next::Result<impl View>` instead",
         "pub fn unauthorized() -> impl View",
         "an unauthorized page that can fail returns `next::Result<impl View>` instead",
+        "pub fn metadata() -> Metadata",
+        "pub fn metadata(params: Params) -> Metadata",
+        "metadata that can fail returns `next::Result<Metadata>` instead",
     ] {
         assert!(
             stderr.contains(signature),

@@ -3,15 +3,17 @@
 //! `Params` it never reads (ADR-0004). Each may be sync or async: it returns a
 //! `View` or a future of one, which `IntoView`'s marker tells apart.
 //!
-//! The generated code also wraps each Segment's region in the boundaries its
-//! Route files declare, through the fns here.
+//! The boundaries a Segment's Route files declare are built here too, for
+//! [`Parts`](crate::parts::Parts) to start.
 
 use std::future::Future;
+use std::pin::Pin;
 
 use http::StatusCode;
 use next_view::{AnyView, AsyncView, Awaited, Children, Error, Html, IntoView, Ready, View};
 
-use crate::{Forbidden, NotFound, Unauthorized, failure, outcome};
+use crate::parts::Cut;
+use crate::{Forbidden, Metadata, NotFound, Unauthorized, failure, outcome};
 
 /// Puts `$item`, a trait for page fns, under the `on_unimplemented`
 /// diagnostic every page fn's error shares, with `$message` as its headline.
@@ -145,6 +147,22 @@ macro_rules! __global_error_fn_diagnostic {
     };
 }
 
+/// [`__page_fn_diagnostic!`] for metadata fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __metadata_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `metadata` fn has the wrong signature",
+            note = "a layout.rs or page.rs may export `pub fn metadata() -> Metadata` or `pub fn metadata(params: Params) -> Metadata`, either of which may be an `async fn`",
+            note = "`Params` is the one in the file's folder module: `use super::Params;`",
+            note = "metadata that can fail returns `next::Result<Metadata>` instead"
+        )]
+        $item
+    };
+}
+
 /// Marks the impl for a fn that takes no `Params`.
 #[doc(hidden)]
 pub struct WithoutParams;
@@ -182,6 +200,107 @@ where
 {
     fn call(self, params: P) -> AnyView {
         AnyView::new(self(params).into_view())
+    }
+}
+
+/// The future of a layout's or page's [`Metadata`], boxed.
+pub type MetadataFuture = Pin<Box<dyn Future<Output = Result<Metadata, Error>> + Send>>;
+
+/// What a `metadata` fn returns: [`Metadata`] or `next::Result<Metadata>`,
+/// or a future of either. `Marker` keeps the impls apart.
+pub trait IntoMetadata<Marker> {
+    /// Its metadata, to be awaited.
+    fn into_future(self) -> MetadataFuture;
+}
+
+/// The [`IntoMetadata`] marker for `Result<Metadata>`.
+#[doc(hidden)]
+pub struct Fallible;
+
+/// The [`IntoMetadata`] marker for a future of `Result<Metadata>`.
+#[doc(hidden)]
+pub struct AwaitedFallible;
+
+impl IntoMetadata<Ready> for Metadata {
+    fn into_future(self) -> MetadataFuture {
+        Box::pin(std::future::ready(Ok(self)))
+    }
+}
+
+impl IntoMetadata<Fallible> for Result<Metadata, Error> {
+    fn into_future(self) -> MetadataFuture {
+        Box::pin(std::future::ready(self))
+    }
+}
+
+impl<F> IntoMetadata<Awaited> for F
+where
+    F: Future<Output = Metadata> + Send + 'static,
+{
+    fn into_future(self) -> MetadataFuture {
+        Box::pin(async move { Ok(self.await) })
+    }
+}
+
+impl<F> IntoMetadata<AwaitedFallible> for F
+where
+    F: Future<Output = Result<Metadata, Error>> + Send + 'static,
+{
+    fn into_future(self) -> MetadataFuture {
+        Box::pin(self)
+    }
+}
+
+/// What the generated code finds for `metadata` in a layout.rs or page.rs
+/// that doesn't export one: the optional export's default (ADR-0004).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NoMetadata;
+
+/// The default `metadata` that a layout.rs's or page.rs's own export
+/// shadows: the generated code globs this module in, then the Route file's
+/// module in an inner block.
+#[doc(hidden)]
+pub mod no_metadata {
+    /// No `metadata` export.
+    #[allow(non_upper_case_globals)]
+    pub const metadata: super::NoMetadata = super::NoMetadata;
+}
+
+crate::__metadata_fn_diagnostic! {
+    "`{Self}` isn't a `metadata` fn that next.rs can call",
+    /// A `metadata` fn: `metadata()` or `metadata(params)`, sync or async, or
+    /// [`NoMetadata`] for a Route file without one. `Args` tells the impls
+    /// apart and is always inferred.
+    pub trait MetadataFn<Params, Args> {
+        /// Calls it with its params: `None` if there's no `metadata` export.
+        fn call(self, params: Params) -> Option<MetadataFuture>;
+    }
+}
+
+impl<P> MetadataFn<P, NoMetadata> for NoMetadata {
+    fn call(self, _: P) -> Option<MetadataFuture> {
+        None
+    }
+}
+
+impl<F, P, R, M> MetadataFn<P, (WithoutParams, M)> for F
+where
+    F: FnOnce() -> R,
+    R: IntoMetadata<M>,
+{
+    fn call(self, _: P) -> Option<MetadataFuture> {
+        Some(self().into_future())
+    }
+}
+
+impl<F, P, R, M> MetadataFn<P, (WithParams, M)> for F
+where
+    F: FnOnce(P) -> R,
+    R: IntoMetadata<M>,
+{
+    fn call(self, params: P) -> Option<MetadataFuture> {
+        Some(self(params).into_future())
     }
 }
 
@@ -449,9 +568,10 @@ where
 ///
 /// NotFound, Forbidden, Unauthorized and Redirect go past it (ADR-0006).
 /// Every failure it catches is logged with its digest.
-pub fn error_boundary(
+pub(crate) fn error_boundary(
     error: impl FnOnce(Error) -> AnyView + Send + 'static,
     children: Children,
+    cut: Cut,
 ) -> AnyView {
     // A handler is called again only until it handles a failure.
     let mut error = Some(error);
@@ -462,6 +582,7 @@ pub fn error_boundary(
                 return Err(caught);
             };
             failure::caught(&caught);
+            cut.record();
             Ok(error(caught))
         }),
         children,
@@ -477,22 +598,24 @@ pub fn error_boundary(
 ///
 /// Failures and Redirects go past it. NotFound isn't a failure, so nothing
 /// is logged.
-pub fn not_found_boundary(
+pub(crate) fn not_found_boundary(
     not_found: impl FnOnce() -> AnyView + Send + 'static,
     children: Children,
+    cut: Cut,
 ) -> AnyView {
-    outcome_boundary::<NotFound>(StatusCode::NOT_FOUND, not_found, children)
+    outcome_boundary::<NotFound>(StatusCode::NOT_FOUND, not_found, children, cut)
 }
 
 /// A Segment's forbidden boundary around `children`: if anything in them
 /// returns Forbidden, `forbidden`, which calls the Segment's `forbidden.rs`,
 /// renders in their place, and a Shell showing it answers 403. It sits where
 /// the not-found boundary does, and lets everything else past, as that does.
-pub fn forbidden_boundary(
+pub(crate) fn forbidden_boundary(
     forbidden: impl FnOnce() -> AnyView + Send + 'static,
     children: Children,
+    cut: Cut,
 ) -> AnyView {
-    outcome_boundary::<Forbidden>(StatusCode::FORBIDDEN, forbidden, children)
+    outcome_boundary::<Forbidden>(StatusCode::FORBIDDEN, forbidden, children, cut)
 }
 
 /// A Segment's unauthorized boundary around `children`: if anything in them
@@ -500,21 +623,24 @@ pub fn forbidden_boundary(
 /// `unauthorized.rs`, renders in their place, and a Shell showing it answers
 /// 401. It sits where the not-found boundary does, and lets everything else
 /// past, as that does.
-pub fn unauthorized_boundary(
+pub(crate) fn unauthorized_boundary(
     unauthorized: impl FnOnce() -> AnyView + Send + 'static,
     children: Children,
+    cut: Cut,
 ) -> AnyView {
-    outcome_boundary::<Unauthorized>(StatusCode::UNAUTHORIZED, unauthorized, children)
+    outcome_boundary::<Unauthorized>(StatusCode::UNAUTHORIZED, unauthorized, children, cut)
 }
 
 /// The boundary a Route file for the outcome `O` (NotFound, Forbidden or
 /// Unauthorized) puts around `children`: `view` replaces them if anything in
 /// them returns `O`, and a Shell showing it answers `status`. Everything else
-/// goes past it to the boundary above.
+/// goes past it to the boundary above. Once it handles one, `cut` records
+/// what it replaced, as every boundary's does.
 fn outcome_boundary<O: std::error::Error + 'static>(
     status: StatusCode,
     view: impl FnOnce() -> AnyView + Send + 'static,
     children: Children,
+    cut: Cut,
 ) -> AnyView {
     // A handler is called again only until it handles an outcome.
     let mut view = Some(view);
@@ -522,7 +648,10 @@ fn outcome_boundary<O: std::error::Error + 'static>(
         status.as_u16(),
         Box::new(
             move |caught: Error| match view.take_if(|_| caught.is::<O>()) {
-                Some(view) => Ok(view()),
+                Some(view) => {
+                    cut.record();
+                    Ok(view())
+                }
                 None => Err(caught),
             },
         ),
@@ -533,7 +662,7 @@ fn outcome_boundary<O: std::error::Error + 'static>(
 /// What an unmatched URL renders in place of a page: NotFound, which the
 /// root not-found boundary around it catches, so the root `not_found.rs`
 /// renders inside the root layout with a 404.
-pub fn unmatched() -> AnyView {
+pub(crate) fn unmatched() -> AnyView {
     AnyView::new(Err::<(), Error>(NotFound.into()))
 }
 
@@ -542,7 +671,7 @@ pub fn unmatched() -> AnyView {
 /// is the Segment's page, or the next Segment's layout and everything below
 /// it, so the Segment's own layout renders around the loading state, as in
 /// Next.
-pub fn loading_boundary(loading: AnyView, children: Children) -> AnyView {
+pub(crate) fn loading_boundary(loading: AnyView, children: Children) -> AnyView {
     AnyView::new(next_view::suspense(loading, children))
 }
 
@@ -598,6 +727,35 @@ macro_rules! __layout_fn {
                 children: $crate::__private::Children,
             ) -> $crate::__private::AnyView {
                 $crate::__private::LayoutFn::call(layout, params, children)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for a `metadata` export: declares the module `$name` with
+/// a `call` fn that calls a layout's or page's `metadata`, which takes the
+/// `Params` type `$params`, through [`MetadataFn`], under a trait whose
+/// `on_unimplemented` message is `$message`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __metadata_fn {
+    ($name:ident, $params:ty, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__metadata_fn_diagnostic! {
+                $message,
+                pub trait Metadata<A>: $crate::__private::MetadataFn<$params, A> {}
+            }
+
+            impl<F: $crate::__private::MetadataFn<$params, A>, A> Metadata<A> for F {}
+
+            /// Calls `metadata` with its params: `None` if the Route file
+            /// has no `metadata` export.
+            pub fn call<F: Metadata<A>, A>(
+                metadata: F,
+                params: $params,
+            ) -> ::core::option::Option<$crate::__private::MetadataFuture> {
+                $crate::__private::MetadataFn::call(metadata, params)
             }
         }
     };

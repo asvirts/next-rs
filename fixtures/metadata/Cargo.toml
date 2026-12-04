@@ -1,0 +1,17 @@
+[package]
+name = "fixture-metadata"
+description = "A fixture app whose layouts and pages export `metadata`: title templates, Open Graph and Twitter tags, Route-typed canonical URLs, and `metadata` fns that are async, slow, or return NotFound, a Redirect or a failure."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+next-test.workspace = true

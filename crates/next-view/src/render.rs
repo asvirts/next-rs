@@ -18,6 +18,11 @@
 //! layout and the page run at once; a layout's `Children` is a hole that the
 //! part below it fills.
 //!
+//! A part can be started behind a gate: a future of its own, such as a page's
+//! `metadata`, that the Shell waits for wherever the part is, even inside
+//! Suspense content. If the gate fails, its failure takes the part's place,
+//! as though the part had returned it, and the part is dropped.
+//!
 //! An Error boundary, and a not-found boundary, renders as a catch slot
 //! around its content. Once the content has finished, outside Suspense
 //! content, the first failure in it in document order is handed to the
@@ -75,6 +80,117 @@ pub(crate) enum Slot {
     Boundary(Boundary),
     /// An Error boundary or a not-found boundary.
     Catch(Catch),
+    /// A part behind a gate.
+    Gated(Gated),
+}
+
+/// A future that a gated part waits on. Clones share it, so the [`Render`]
+/// that waits for it and the part behind it see one gate.
+#[derive(Clone)]
+pub(crate) struct Gate(Arc<Mutex<GateState>>);
+
+enum GateState {
+    /// Still running.
+    Pending(BoxFuture<Result<(), Error>>),
+    /// Finished: the part behind it renders as usual.
+    Open,
+    /// Failed, with its failure until the markup takes it.
+    Failed(Option<Error>),
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Polls the gate's future. `Some(true)` once it has finished,
+    /// `Some(false)` once it has failed, and `None` while it's running.
+    fn poll(&self, cx: &mut Context<'_>) -> Option<bool> {
+        let mut state = self.lock();
+        if let GateState::Pending(fut) = &mut *state {
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(Ok(())) => *state = GateState::Open,
+                Poll::Ready(Err(error)) => *state = GateState::Failed(Some(error)),
+                Poll::Pending => return None,
+            }
+        }
+        Some(matches!(*state, GateState::Open))
+    }
+
+    /// What [`poll`](Gate::poll) last found.
+    fn status(&self) -> Option<bool> {
+        match &*self.lock() {
+            GateState::Pending(_) => None,
+            GateState::Open => Some(true),
+            GateState::Failed(_) => Some(false),
+        }
+    }
+
+    fn take_failure(&self) -> Option<Error> {
+        match &mut *self.lock() {
+            GateState::Failed(error) => error.take(),
+            GateState::Pending(_) | GateState::Open => None,
+        }
+    }
+}
+
+/// A part behind a [`Gate`]: its markup, until the gate fails and drops it.
+pub(crate) struct Gated {
+    gate: Gate,
+    content: Option<Html>,
+}
+
+impl Gated {
+    /// Polls the gate and the part. `true` once the gate has finished and
+    /// the part with it, or the gate has failed.
+    fn poll(&mut self, cx: &mut Context<'_>) -> bool {
+        let status = self.gate.poll(cx);
+        if status == Some(false) {
+            self.content = None;
+            return true;
+        }
+        // The part runs while the gate does.
+        let content_done = self.content.as_mut().is_none_or(|html| html.poll_holes(cx));
+        status.is_some() && content_done
+    }
+
+    fn is_done(&self) -> bool {
+        match self.gate.status() {
+            None => false,
+            Some(false) => true,
+            Some(true) => self.content.as_ref().is_none_or(Html::holes_done),
+        }
+    }
+
+    fn catch(&mut self) -> bool {
+        match (self.gate.status(), &mut self.content) {
+            (Some(true), Some(html)) => html.catch(),
+            _ => false,
+        }
+    }
+
+    fn take_first_failure(&mut self) -> Option<Error> {
+        match self.gate.status() {
+            Some(false) => {
+                self.content = None;
+                self.gate.take_failure()
+            }
+            Some(true) => self.content.as_mut()?.take_first_failure(),
+            None => None,
+        }
+    }
+
+    fn stitch_into(self, out: &mut Html, pending: &mut Pending) {
+        // A gate always finishes before the markup around it is stitched:
+        // the Shell waits for every gate.
+        if self.gate.status() == Some(false) {
+            if let Some(error) = self.gate.take_failure() {
+                out.fail(error);
+            }
+        } else if let Some(html) = self.content {
+            html.stitch_into(out, pending);
+        }
+    }
 }
 
 /// A Suspense boundary: a fallback that is part of the markup around it, and
@@ -352,6 +468,7 @@ impl Html {
                     boundary.content.poll(cx);
                 }
                 Slot::Catch(catch) => done &= catch.poll(cx),
+                Slot::Gated(gated) => done &= gated.poll(cx),
             }
         }
         done
@@ -372,6 +489,7 @@ impl Html {
                 Slot::Boundary(boundary) if boundary.content.is_done() => boundary.content.catch(),
                 Slot::Boundary(boundary) => boundary.fallback.catch(),
                 Slot::Catch(catch) => catch.catch(),
+                Slot::Gated(gated) => gated.catch(),
             };
         }
         changed
@@ -392,6 +510,7 @@ impl Html {
                 }
                 Slot::Boundary(boundary) => boundary.fallback.take_first_failure(),
                 Slot::Catch(catch) => catch.take_first_failure(),
+                Slot::Gated(gated) => gated.take_first_failure(),
             };
             if failure.is_some() {
                 return failure;
@@ -406,6 +525,7 @@ impl Html {
             Slot::Hole(hole) => hole.is_done(),
             Slot::Boundary(boundary) => boundary.fallback.holes_done(),
             Slot::Catch(catch) => catch.is_done(),
+            Slot::Gated(gated) => gated.is_done(),
         })
     }
 
@@ -437,6 +557,7 @@ impl Html {
                     }
                 }
                 Slot::Catch(catch) => catch.stitch_into(out, pending),
+                Slot::Gated(gated) => gated.stitch_into(out, pending),
             }
             from = at;
         }
@@ -584,6 +705,7 @@ where
 #[derive(Default)]
 pub struct Render {
     parts: Vec<Hole>,
+    gates: Vec<Gate>,
 }
 
 impl Render {
@@ -602,15 +724,46 @@ impl Render {
         AnyView::new(ViewFn(move |out: &mut Html| out.place(hole)))
     }
 
+    /// Starts rendering `view` now behind `gate`, a future that starts now
+    /// too, and returns the [`Children`] that place its markup.
+    ///
+    /// The Shell waits for `gate`, wherever the view is placed, even inside
+    /// Suspense content. If `gate` fails, its failure takes the view's place,
+    /// as though the view had failed with it, and the view is dropped:
+    /// nothing waits for the rest of it.
+    pub fn start_gated(
+        &mut self,
+        gate: impl Future<Output = Result<(), Error>> + Send + 'static,
+        view: impl View,
+    ) -> Children {
+        let gate = Gate(Arc::new(Mutex::new(GateState::Pending(Box::pin(gate)))));
+        self.gates.push(gate.clone());
+        let mut content = Html::new();
+        view.render(&mut content);
+        let mut html = Html::new();
+        html.holes.push((
+            0,
+            Slot::Gated(Gated {
+                gate,
+                content: Some(content),
+            }),
+        ));
+        let hole = Hole::new(State::Ready(html));
+        self.parts.push(hole.clone());
+        AnyView::new(ViewFn(move |out: &mut Html| out.place(hole)))
+    }
+
     /// Waits until the Shell is ready (every part outside Suspense content
-    /// has rendered) and returns it: `root`'s markup in document order, with
-    /// the Suspense boundaries that haven't finished left [`Pending`].
+    /// has rendered, and every gate has finished) and returns it: `root`'s
+    /// markup in document order, with the Suspense boundaries that haven't
+    /// finished left [`Pending`].
     pub fn finish(self, root: impl View) -> impl Future<Output = Shell> + Send {
         let mut html = Html::new();
         root.render(&mut html);
         Finish {
             html: Some(html),
             parts: self.parts,
+            gates: self.gates,
         }
     }
 }
@@ -626,6 +779,8 @@ struct Finish {
     /// Polled even if no markup places them, as a layout that leaves out its
     /// `children` still has the page below it run.
     parts: Vec<Hole>,
+    /// Waited for wherever their parts are.
+    gates: Vec<Gate>,
 }
 
 impl Future for Finish {
@@ -635,7 +790,11 @@ impl Future for Finish {
         let this = &mut *self;
         let html = this.html.as_mut().expect("polled after it finished");
         loop {
-            let mut done = html.poll_holes(cx);
+            let mut done = true;
+            for gate in &this.gates {
+                done &= gate.poll(cx).is_some();
+            }
+            done &= html.poll_holes(cx);
             for part in &this.parts {
                 let part_done = part.poll(cx);
                 // A placed part is waited for where it's placed, which may be
