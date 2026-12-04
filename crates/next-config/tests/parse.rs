@@ -311,3 +311,22 @@ fn a_key_given_twice_is_an_error() {
     let err = error("trailing_slash = true\ntrailing_slash = false\n");
     assert!(err.starts_with("next.toml:2:"), "{err}");
 }
+
+#[test]
+fn an_adapter_name_parses_as_next_toml_and_adapter_write_it() {
+    for adapter in [
+        Adapter::Hyper,
+        Adapter::Vercel,
+        Adapter::Cloudflare,
+        Adapter::Static,
+    ] {
+        assert_eq!(adapter.name().parse::<Adapter>(), Ok(adapter));
+    }
+    let err = "vercell".parse::<Adapter>().unwrap_err().to_string();
+    assert_eq!(err, "unknown Adapter `vercell`; did you mean `vercel`?");
+    let err = "aws".parse::<Adapter>().unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "unknown Adapter `aws`; expected one of `hyper`, `vercel`, `cloudflare`, `static`"
+    );
+}

@@ -7,7 +7,9 @@ mod common;
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 
-use common::{BUILDING, Dev, Start, cargo, cargo_next, free_port, get, header, new_app};
+use common::{
+    BUILDING, Dev, HyperOutputLock, Start, cargo, cargo_next, free_port, get, header, new_app,
+};
 
 /// The diagnostic for [`TYPO`], as every command prints it.
 const DIAGNOSTIC: &str = "next.toml:1:1: unknown key `trailing_slashes`; did you mean \
@@ -163,4 +165,45 @@ fn start_serves_with_trailing_slash_and_search_params() {
     let (head, body) = get(server.port, "/search/?q=a+b%21");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains(r#"<p id="q">a b!</p>"#), "{body}");
+}
+
+#[test]
+fn an_adapter_that_arrives_later_fails_build_and_adapter_overrides_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "adapter");
+    let _hyper_output = HyperOutputLock::acquire();
+
+    for adapter in ["vercel", "cloudflare", "static"] {
+        write_config(&app, &format!("adapter = \"{adapter}\"\n"));
+        let printed = fails(&app, &["build"]);
+        assert!(
+            printed.contains(&format!(
+                "error: the `{adapter}` Adapter arrives in a later version of next.rs"
+            )),
+            "{printed}"
+        );
+        assert!(!printed.contains(BUILDING), "{printed}");
+    }
+
+    // `--adapter` wins over next.toml, both ways.
+    let out = cargo_next(&app, &["build", "--adapter", "hyper"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "build failed:\n{stderr}");
+    assert!(stderr.contains(BUILDING), "{stderr}");
+
+    write_config(&app, "adapter = \"hyper\"\n");
+    let printed = fails(&app, &["build", "--adapter", "vercel"]);
+    assert!(
+        printed.contains("the `vercel` Adapter arrives in a later version"),
+        "{printed}"
+    );
+
+    // A name that is no Adapter's gets a did-you-mean.
+    let printed = fails(&app, &["build", "--adapter", "vercell"]);
+    assert!(
+        printed.contains("unknown Adapter `vercell`; did you mean `vercel`?"),
+        "{printed}"
+    );
 }

@@ -279,9 +279,19 @@ impl Start {
 
     /// [`Start::run`] with the extra environment variables `env`.
     pub fn run_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
+        Self::spawn(app, &[], env)
+    }
+
+    /// [`Start::run`] with the extra arguments `args`.
+    pub fn run_with_args(app: &Path, args: &[&str]) -> Self {
+        Self::spawn(app, args, &[])
+    }
+
+    fn spawn(app: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let lock = HyperOutputLock::acquire();
         let port = free_port();
         let mut child = cargo_next(app, &["start", "--port", &port.to_string()])
+            .args(args)
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

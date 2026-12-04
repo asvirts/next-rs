@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -79,26 +79,48 @@ fn client_script() -> String {
     )
 }
 
-/// Runs the dev server on `port`, or on `[dev] port` from next.toml when
-/// it's `None`.
-pub fn run(port: Option<u16>) -> Result<()> {
+/// Runs the dev server on `host` and `port`, or on `[dev] host` and
+/// `[dev] port` from next.toml where they're `None`.
+pub fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     let project = Project::discover()?;
     // A mistake in next.toml fails at once, before anything compiles. Once
     // `dev` is up, a later one shows in the overlay as a build error does.
     let dev = next_config::load(&project.dir)?.dev;
-    let port = port.unwrap_or(dev.port);
+    let host = host.unwrap_or_else(|| dev.host.clone());
+    let addr = bind_address(&host, port.unwrap_or(dev.port))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(project, dev, port))
+    runtime.block_on(serve(project, dev, addr))
 }
 
-/// Listens on `port` first, so the browser can connect at once, then builds
+/// The address to listen on for `host`, an IP address or a name such as
+/// `localhost` to look up. An IPv4 address when the name has one, so that
+/// `localhost` is 127.0.0.1 wherever it also names `::1`.
+fn bind_address(host: &str, port: u16) -> Result<SocketAddr> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    addrs
+        .iter()
+        .find(|addr| addr.is_ipv4())
+        .or(addrs.first())
+        .copied()
+        .ok_or_else(|| {
+            anyhow!(
+                "couldn't find the host `{host}` to listen on; pass another with -H, or set \
+                 `[dev] host` in next.toml"
+            )
+        })
+}
+
+/// Listens on `addr` first, so the browser can connect at once, then builds
 /// and starts the server behind the proxy. Requests wait for the first
 /// build, and a failure shows in the overlay as any later one does, so `dev`
 /// stays up until it's stopped.
-async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+async fn serve(project: Project, dev: Dev, addr: SocketAddr) -> Result<()> {
+    let port = addr.port();
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
             anyhow!(
@@ -111,7 +133,7 @@ async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
     // Watch before the first build, so that a save during it isn't missed.
     let (changes_tx, changes) = mpsc::unbounded_channel();
     let _watcher = watch_sources(&project, changes_tx)?;
-    print_banner(&project, port)?;
+    print_banner(&project, addr)?;
 
     let (state_tx, state) = watch::channel(State::Building);
     let (reloads, _) = broadcast::channel(16);
@@ -138,10 +160,11 @@ async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
 }
 
 /// Says where the dev server is, and which `.env` files it loaded.
-fn print_banner(project: &Project, port: u16) -> Result<()> {
+fn print_banner(project: &Project, addr: SocketAddr) -> Result<()> {
     println!(
-        "  ▲ next.rs {} (dev)\n  - Local: http://localhost:{port}",
-        env!("CARGO_PKG_VERSION")
+        "  ▲ next.rs {} (dev)\n{}",
+        env!("CARGO_PKG_VERSION"),
+        next_hyper::address_lines(addr)
     );
     let loaded = env::load(&project.dir, Mode::Development)?;
     if let Some(line) = next_server::env_files::banner_line(&loaded.files) {

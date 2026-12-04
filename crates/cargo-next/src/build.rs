@@ -7,10 +7,23 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, bail};
 
+use next_config::Adapter;
+
 use crate::project::{Entry, Project};
 
-pub fn run() -> Result<()> {
-    build(&Project::discover()?)
+/// Builds for `adapter`, or for next.toml's `adapter` when it's `None`.
+pub fn run(adapter: Option<Adapter>) -> Result<()> {
+    let project = Project::discover()?;
+    // A mistake in next.toml fails at once, before anything compiles.
+    let config = next_config::load(&project.dir)?;
+    let adapter = adapter.unwrap_or(config.adapter.name);
+    if adapter != Adapter::Hyper {
+        bail!(
+            "the `{adapter}` Adapter arrives in a later version of next.rs; build for the \
+             self-host server with `--adapter hyper`, or set `adapter = \"hyper\"` in next.toml"
+        );
+    }
+    build(&project)
 }
 
 /// Builds `project`'s production server in release and writes the hyper

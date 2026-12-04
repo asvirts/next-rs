@@ -12,6 +12,7 @@ repository = "https://github.com/asvirts/next-rs"
 next = { path = "crates/next", version = "=0.0.1" }
 next-build = { path = "crates/next-build", version = "=0.0.1" }
 next-config = { path = "crates/next-config", version = "=0.0.1" }
+next-hyper = { path = "crates/next-hyper", version = "=0.0.1" }
 next-macros = { path = "crates/next-macros", version = "=0.0.1" }
 next-server = { path = "crates/next-server", version = "=0.0.1" }
 next-test = { path = "crates/next-test", version = "=0.0.1" }
