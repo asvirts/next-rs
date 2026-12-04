@@ -1,0 +1,87 @@
+//! Drives a request and its body by hand on a bare executor, with no async
+//! runtime: a render that tried to spawn, or needed a runtime's timers,
+//! couldn't finish.
+
+#![allow(dead_code)]
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+
+use bytes::Bytes;
+use http::Request;
+use next_test::{StreamingResponse, TestApp};
+
+/// A waker that records whether it was woken.
+#[derive(Default)]
+struct Flag(AtomicBool);
+
+impl Wake for Flag {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Polls `poll` until it's ready, or until it leaves the work waiting with
+/// nothing left to wake it.
+fn drive<T>(flag: &Arc<Flag>, mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>) -> Option<T> {
+    let waker = Waker::from(flag.clone());
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        flag.0.store(false, Ordering::SeqCst);
+        if let Poll::Ready(out) = poll(&mut cx) {
+            return Some(out);
+        }
+        if !flag.0.load(Ordering::SeqCst) {
+            return None;
+        }
+    }
+}
+
+/// A response being read frame by frame.
+pub struct Frames {
+    pub res: StreamingResponse,
+    flag: Arc<Flag>,
+}
+
+impl Frames {
+    /// Sends `req` and polls until its head has arrived, which must not
+    /// wait on the Clock.
+    pub fn open(app: &TestApp, req: Request<()>) -> Self {
+        let app = app.clone();
+        let flag = Arc::new(Flag::default());
+        let mut fut: Pin<Box<dyn Future<Output = StreamingResponse> + Send>> =
+            Box::pin(async move { app.open(req).await });
+        let res = drive(&flag, |cx| fut.as_mut().poll(cx))
+            .expect("the response's head waited on the Clock");
+        Self { res, flag }
+    }
+
+    /// Sends a GET for `path`; see [`Frames::open`].
+    pub fn get(app: &TestApp, path: &str) -> Self {
+        Self::open(app, Request::get(path).body(()).unwrap())
+    }
+
+    /// The next frame, if one is ready without the Clock moving:
+    /// `Some(None)` once the body has ended.
+    pub fn next(&mut self) -> Option<Option<Bytes>> {
+        let res = &mut self.res;
+        drive(&self.flag, |cx| res.poll_frame(cx))
+    }
+
+    /// The next frame as text, which must be ready.
+    pub fn expect_frame(&mut self) -> String {
+        let frame = self
+            .next()
+            .expect("no frame was ready")
+            .expect("the body ended");
+        String::from_utf8(frame.to_vec()).expect("a UTF-8 frame")
+    }
+
+    /// Asserts that the body has ended.
+    pub fn expect_end(&mut self) {
+        assert_eq!(self.next(), Some(None), "the body didn't end");
+    }
+}

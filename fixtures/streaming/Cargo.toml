@@ -1,0 +1,17 @@
+[package]
+name = "fixture-streaming"
+description = "A fixture app whose pages stream: Suspense boundaries around components that sleep on the Platform Clock."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+next-test.workspace = true

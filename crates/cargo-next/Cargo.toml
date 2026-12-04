@@ -24,4 +24,5 @@ toml.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+next-test.workspace = true
 tempfile.workspace = true

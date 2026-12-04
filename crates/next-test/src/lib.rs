@@ -21,10 +21,12 @@ mod platform;
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
-use http_body_util::BodyExt as _;
+use http_body::Body as _;
 use next_server::{App, AppService, Clock, Env, Files, IntoPath, Mode, Platform, PlatformBuilder};
 use tower_service::Service as _;
 
@@ -91,27 +93,77 @@ impl TestApp {
         self.request(req).await
     }
 
-    /// Sends any request through the app's Service and returns the response.
+    /// Sends any request through the app's Service and returns the response,
+    /// once its whole body has arrived.
     // Hidden: `request` is out of scope for this milestone (it arrives with
     // `post_form` and friends). The fixtures use it for their HEAD and 405
     // tests until the spec adds it.
     #[doc(hidden)]
     pub async fn request(&self, req: Request<()>) -> TestResponse {
+        let mut res = self.open(req).await;
+        let mut frames = Vec::new();
+        while let Some(frame) = res.frame().await {
+            frames.push(frame);
+        }
+        TestResponse::new(res.status, res.headers, frames)
+    }
+
+    /// Sends a request through the app's Service and returns the response as
+    /// soon as its head is ready, with its body still to come frame by frame.
+    // Hidden: for tests that watch a page stream, frame by frame.
+    #[doc(hidden)]
+    pub async fn open(&self, req: Request<()>) -> StreamingResponse {
         let mut service = self.service.clone();
         let res = match service.call(req).await {
             Ok(res) => res,
             Err(never) => match never {},
         };
         let (parts, body) = res.into_parts();
-        let body: Bytes = match body.collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(never) => match never {},
-        };
-        TestResponse {
+        StreamingResponse {
             status: parts.status,
             headers: parts.headers,
             body,
         }
+    }
+}
+
+/// A response whose head has arrived and whose body comes frame by frame.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct StreamingResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: next_server::Body,
+}
+
+impl StreamingResponse {
+    /// The status code.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The headers.
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// Polls for the body's next frame: `None` once it has ended.
+    pub fn poll_frame(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        loop {
+            let frame = match std::task::ready!(Pin::new(&mut self.body).poll_frame(cx)) {
+                None => return Poll::Ready(None),
+                Some(Ok(frame)) => frame,
+                Some(Err(never)) => match never {},
+            };
+            if let Ok(data) = frame.into_data() {
+                return Poll::Ready(Some(data));
+            }
+        }
+    }
+
+    /// The body's next frame: `None` once it has ended.
+    pub async fn frame(&mut self) -> Option<Bytes> {
+        std::future::poll_fn(|cx| self.poll_frame(cx)).await
     }
 }
 
@@ -167,14 +219,47 @@ impl fmt::Debug for TestAppBuilder {
 }
 
 /// A response from a [`TestApp`].
+///
+/// A page that streamed arrives as its Shell, then each Suspense boundary's
+/// content. [`text`](TestResponse::text) and [`html`](TestResponse::html) are
+/// the document a browser ends up with once every boundary is swapped in;
+/// [`shell`](TestResponse::shell) is what arrived first.
 #[derive(Debug, Clone)]
 pub struct TestResponse {
     status: StatusCode,
     headers: HeaderMap,
+    /// The body as sent.
     body: Bytes,
+    /// How much of `body` the first frame was.
+    shell_len: usize,
+    /// The final document, when the body is UTF-8.
+    document: Option<String>,
 }
 
 impl TestResponse {
+    fn new(status: StatusCode, headers: HeaderMap, frames: Vec<Bytes>) -> Self {
+        let shell_len = frames.first().map_or(0, Bytes::len);
+        let body: Bytes = if frames.len() == 1 {
+            frames.into_iter().next().unwrap()
+        } else {
+            frames.concat().into()
+        };
+        let document = std::str::from_utf8(&body).ok().map(|sent| {
+            if shell_len == body.len() {
+                sent.to_owned()
+            } else {
+                next_view::stream::final_document(sent)
+            }
+        });
+        Self {
+            status,
+            headers,
+            body,
+            shell_len,
+            document,
+        }
+    }
+
     /// The status code.
     pub fn status(&self) -> StatusCode {
         self.status
@@ -185,7 +270,7 @@ impl TestResponse {
         &self.headers
     }
 
-    /// The body's bytes.
+    /// The body's bytes, as sent.
     // Hidden: not in the milestone's `TestResponse` API. The `public`
     // fixture uses it for a file that isn't text until the spec adds it.
     #[doc(hidden)]
@@ -193,14 +278,46 @@ impl TestResponse {
         &self.body
     }
 
-    /// The body as text. Panics if it isn't UTF-8.
+    /// The final document as text: for a page that streamed, with each
+    /// Suspense boundary's content in place of its fallback. Panics if the
+    /// body isn't UTF-8.
     pub fn text(&self) -> &str {
-        std::str::from_utf8(&self.body).expect("response body is not UTF-8")
+        self.document
+            .as_deref()
+            .expect("response body is not UTF-8")
     }
 
-    /// The body parsed as an HTML document.
+    /// The final document, parsed.
     pub fn html(&self) -> Document {
         Document::parse(self.text())
+    }
+
+    /// The Shell: the first part of the body that arrived, with the fallbacks
+    /// of the Suspense boundaries that hadn't finished. A response that
+    /// didn't stream is all Shell.
+    pub fn shell(&self) -> Shell {
+        let text = std::str::from_utf8(&self.body[..self.shell_len])
+            .expect("response body is not UTF-8")
+            .to_owned();
+        Shell { text }
+    }
+}
+
+/// The part of a page that arrived first, from [`TestResponse::shell`].
+#[derive(Debug, Clone)]
+pub struct Shell {
+    text: String,
+}
+
+impl Shell {
+    /// The Shell's markup.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The Shell, parsed as a document.
+    pub fn html(&self) -> Document {
+        Document::parse(&self.text)
     }
 }
 

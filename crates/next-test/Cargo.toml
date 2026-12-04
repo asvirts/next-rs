@@ -9,9 +9,10 @@ repository.workspace = true
 bytes.workspace = true
 ego-tree.workspace = true
 http.workspace = true
-http-body-util.workspace = true
+http-body.workspace = true
 next-macros.workspace = true
 next-server.workspace = true
+next-view.workspace = true
 scraper.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tower-service.workspace = true

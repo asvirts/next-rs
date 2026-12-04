@@ -23,11 +23,16 @@
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
 //! concurrently inside the one request future, and the document is still
-//! written in order.
+//! written in order. Wrap a slow part in a [`Suspense`] to send the rest of
+//! the page first and stream that part in when it's ready.
 
 #![warn(missing_docs)]
 
+// `#[component]` expands to paths under `::next`.
+extern crate self as next;
+
 mod link;
+mod suspense;
 
 pub use link::Link;
 pub use next_macros::{component, rsx};
@@ -36,6 +41,7 @@ pub use next_server::{
     platform,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
+pub use suspense::Suspense;
 
 /// The HTML writer and view types that `rsx!` expands to.
 pub mod view {

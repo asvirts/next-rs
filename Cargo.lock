@@ -95,6 +95,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "next-server",
+ "next-test",
  "notify",
  "serde",
  "serde_json",
@@ -359,6 +360,17 @@ name = "fixture-rsx"
 version = "0.0.0"
 dependencies = [
  "insta",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
+name = "fixture-streaming"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
  "next",
  "next-build",
  "next-test",
@@ -760,9 +772,10 @@ dependencies = [
  "bytes",
  "ego-tree",
  "http",
- "http-body-util",
+ "http-body",
  "next-macros",
  "next-server",
+ "next-view",
  "scraper",
  "tokio",
  "tower-service",

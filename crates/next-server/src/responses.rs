@@ -18,6 +18,18 @@ pub(crate) fn document(status: StatusCode, html: String) -> Response<Body> {
         .expect("static response parts are valid")
 }
 
+/// A document whose body streams: its Shell, then each Suspense boundary's
+/// content as it finishes. It tells proxies such as nginx not to buffer it,
+/// so each chunk reaches the browser when it's sent.
+pub(crate) fn streamed_document(body: Body) -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header("x-accel-buffering", "no")
+        .body(body)
+        .expect("static response parts are valid")
+}
+
 /// The built-in 404, which an unmatched URL gets.
 pub(crate) fn not_found() -> Response<Body> {
     document(StatusCode::NOT_FOUND, not_found_document().into_string())
