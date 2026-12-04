@@ -13,7 +13,7 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 8] = [
+const ROUTE_FILES: [&str; 9] = [
     "error",
     "forbidden",
     "global_error",
@@ -21,11 +21,16 @@ const ROUTE_FILES: [&str; 8] = [
     "loading",
     "not_found",
     "page",
+    "route",
     "unauthorized",
 ];
 
-/// The Route files whose fn may take its Segment's `Params`.
-const TAKES_PARAMS: [&str; 2] = ["layout", "page"];
+/// The Route files whose fns may take their Segment's `Params`.
+const TAKES_PARAMS: [&str; 3] = ["layout", "page", "route"];
+
+/// The methods a route.rs may export, in the order the generated code looks
+/// for them.
+const METHODS: [&str; 7] = ["get", "head", "post", "put", "patch", "delete", "options"];
 
 /// One part of a page's URL.
 #[derive(Debug, Clone)]
@@ -98,21 +103,47 @@ impl Segment {
     }
 }
 
-/// One page, found by walking the routed folders.
-struct Page {
+/// A page or a route handler: a Route file that serves a URL, found by
+/// walking the routed folders.
+struct Routed {
     file: PathBuf,
-    /// The page's URL segments, from the root down.
+    /// Its URL segments, from the root down.
     segments: Vec<Segment>,
-    /// The module path of its `page` module.
+    /// The module path of its `page` or `route` module.
     module: Vec<String>,
     /// The regions of the Segments it's in, from the root down.
     regions: Vec<Region>,
-    variant: String,
+    serves: Serves,
 }
 
-impl Page {
+/// What a [`Routed`] file serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Serves {
+    /// A page, the `Route` variant it becomes.
+    Page { variant: String },
+    /// A route handler. `Route` lists pages only (#11).
+    Handler,
+}
+
+impl Routed {
     fn params(&self) -> impl Iterator<Item = &Param> {
         params(&self.segments)
+    }
+
+    /// Its `Route` variant, if it's a page.
+    fn variant(&self) -> Option<&str> {
+        match &self.serves {
+            Serves::Page { variant } => Some(variant),
+            Serves::Handler => None,
+        }
+    }
+
+    /// What it is, for messages: `page` or `route handler`.
+    fn what(&self) -> &'static str {
+        match self.serves {
+            Serves::Page { .. } => "page",
+            Serves::Handler => "route handler",
+        }
     }
 }
 
@@ -157,20 +188,22 @@ pub(crate) fn generate(
     code.push_str("/// The files under `app/`, one module each.\n");
     write_modules(root, "app", 0, &[], base, &mut code)?;
 
-    let mut pages = Vec::new();
-    collect_pages(root, &[], &["app".to_owned()], &[], &mut pages)?;
-    // In Next's matching order: `Route::parse` tries the pages in turn, so a
-    // static segment beats `[x]`, which beats `[...x]`, which beats
-    // `[[...x]]`. It also puts `Home` first, so the code reads like a sitemap.
-    pages.sort_by(|a, b| {
+    let mut routed = Vec::new();
+    collect_routed(root, &[], &["app".to_owned()], &[], &mut routed)?;
+    // In Next's matching order, pages and route handlers together: the
+    // matcher tries them in turn, so a static segment beats `[x]`, which
+    // beats `[...x]`, which beats `[[...x]]`. It also puts `Home` first, so
+    // the code reads like a sitemap.
+    routed.sort_by(|a, b| {
         let a = a.segments.iter().map(Segment::rank);
         let b = b.segments.iter().map(Segment::rank);
         a.cmp(b)
     });
-    checks::check_siblings(&pages)?;
-    checks::check_variants(&pages)?;
-    checks::check_public(&pages, public)?;
+    checks::check_siblings(&routed)?;
+    checks::check_urls(&routed)?;
+    checks::check_public(&routed, public)?;
 
+    let pages: Vec<&Routed> = routed.iter().filter(|r| r.variant().is_some()).collect();
     write_route(&pages, base, &mut code);
     // An unmatched URL renders the root not_found.rs inside the root layout,
     // which only `app/layout.rs` is: with the root layouts in Route groups,
@@ -178,7 +211,7 @@ pub(crate) fn generate(
     let unmatched = (root.file("layout").is_some() && root.file("not_found").is_some())
         .then(|| root_region(root));
     write_app(
-        &pages,
+        &routed,
         unmatched.as_ref(),
         root.file("global_error").is_some(),
         &mut code,
@@ -283,11 +316,33 @@ fn write_modules(
 fn write_route_file_check(stem: &str, file: &Path, indent: &str, code: &mut String) {
     // Braces are format placeholders in a diagnostic message.
     let file = path_str(file).replace('{', "{{").replace('}', "}}");
-    let article = if stem.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
-    } else {
-        "a"
+    let article = |name: &str| {
+        if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        }
     };
+    // A route.rs has a fn per method, each optional.
+    if stem == "route" {
+        let methods: Vec<String> = METHODS
+            .iter()
+            .map(|method| {
+                let article = article(method);
+                let message = format!("`{file}` has {article} `{method}` fn next.rs can't call");
+                format!("{method}: {message:?}")
+            })
+            .collect();
+        writeln!(
+            code,
+            "{indent}#[cfg(not(next_islands))]\n\
+             {indent}::next::server::__private::route_fn!(__next_route, super::Params, {});",
+            methods.join(", ")
+        )
+        .unwrap();
+        return;
+    }
+    let article = article(stem);
     let message = format!("`{file}` has {article} `{stem}` fn next.rs can't call");
     let params = if TAKES_PARAMS.contains(&stem) {
         " super::Params,"
@@ -313,12 +368,12 @@ fn write_route_file_check(stem: &str, file: &Path, indent: &str, code: &mut Stri
     }
 }
 
-fn collect_pages(
+fn collect_routed(
     folder: &Folder,
     segments: &[Segment],
     module: &[String],
     regions: &[Region],
-    pages: &mut Vec<Page>,
+    routed: &mut Vec<Routed>,
 ) -> Result<(), String> {
     let mut segments = segments.to_vec();
     match folder.kind {
@@ -376,15 +431,24 @@ fn collect_pages(
             return Err(missing_root_layout(file, what));
         }
     }
+    // As in Next, a Segment answers its URL with a page or a route handler.
+    if let (Some(page), Some(route)) = (folder.file("page"), folder.file("route")) {
+        return Err(format!(
+            "{} and {} are in one folder; a Segment serves its URL with a page or a route \
+             handler, not both, so move one of them",
+            page.display(),
+            route.display()
+        ));
+    }
+    let last = segments.len().saturating_sub(1);
+    let below_catch_all = segments[..last]
+        .iter()
+        .any(|s| matches!(s, Segment::Param(p) if p.is_catch_all()));
     if let Some(file) = folder.file("page") {
         if !has_root_layout {
             return Err(missing_root_layout(file, "page"));
         }
-        let last = segments.len().saturating_sub(1);
-        if segments[..last]
-            .iter()
-            .any(|s| matches!(s, Segment::Param(p) if p.is_catch_all()))
-        {
+        if below_catch_all {
             return Err(format!(
                 "{} is below a catch-all Segment; `[...x]` and `[[...x]]` must be the last \
                  part of a page's URL",
@@ -400,19 +464,37 @@ fn collect_pages(
                 pattern(&segments)
             )
         })?;
-        pages.push(Page {
+        routed.push(Routed {
             file: file.to_owned(),
             segments: segments.clone(),
             module: child_path(module, "page"),
             regions: regions.clone(),
-            variant,
+            serves: Serves::Page { variant },
+        });
+    }
+    // A route handler answers raw HTTP, so it needs no root layout, as in
+    // Next.
+    if let Some(file) = folder.file("route") {
+        if below_catch_all {
+            return Err(format!(
+                "{} is below a catch-all Segment; `[...x]` and `[[...x]]` must be the last \
+                 part of a route handler's URL",
+                file.display()
+            ));
+        }
+        routed.push(Routed {
+            file: file.to_owned(),
+            segments: segments.clone(),
+            module: child_path(module, "route"),
+            regions: Vec::new(),
+            serves: Serves::Handler,
         });
     }
 
     for child in &folder.folders {
         let child_module = names::module(&child.name).ok_or_else(|| unnamable(&child.path))?;
         let child_module = child_path(module, &child_module);
-        collect_pages(child, &segments, &child_module, &regions, pages)?;
+        collect_routed(child, &segments, &child_module, &regions, routed)?;
     }
     Ok(())
 }
@@ -520,7 +602,7 @@ fn write_params(segments: &[Segment], indent: &str, code: &mut String) {
 
 /// The `Route` enum. It isn't gated on the Islands build, because `Link`
 /// needs it there (ADR-0009).
-fn write_route(pages: &[Page], base: &Path, code: &mut String) {
+fn write_route(pages: &[&Routed], base: &Path, code: &mut String) {
     code.push_str(
         "\n/// Every page in the app, one variant each, named from its URL.\n\
          ///\n\
@@ -532,11 +614,12 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
         let file = page.file.strip_prefix(base).unwrap_or(&page.file);
         let doc = format!("`{}`, from `{}`.", pattern(&page.segments), path_str(file));
         writeln!(code, "    #[doc = {doc:?}]").unwrap();
+        let variant = page.variant().expect("`Route` lists pages");
         if page.params().next().is_none() {
-            writeln!(code, "    {},", page.variant).unwrap();
+            writeln!(code, "    {variant},").unwrap();
             continue;
         }
-        writeln!(code, "    {} {{", page.variant).unwrap();
+        writeln!(code, "    {variant} {{").unwrap();
         for param in page.params() {
             writeln!(
                 code,
@@ -555,33 +638,12 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
     // wins as in Next.
     let mut arms = String::new();
     for page in pages {
-        let mut pattern = Vec::new();
-        let mut guard = String::new();
-        for segment in &page.segments {
-            match segment {
-                Segment::Static(name) => pattern.push(format!("{name:?}")),
-                Segment::Param(param) if param.is_catch_all() => {
-                    pattern.push(format!("{} @ ..", param.field));
-                    if param.kind == ParamKind::CatchAll {
-                        guard = format!(" if !{}.is_empty()", param.field);
-                    }
-                }
-                Segment::Param(param) => pattern.push(param.field.clone()),
-            }
-        }
         writeln!(
             arms,
-            "            [{}]{guard} => ::core::option::Option::Some(Self::{}{}),",
-            pattern.join(", "),
-            page.variant,
-            fields(page, |param| if param.is_catch_all() {
-                format!(
-                    "{}.iter().map(|s| ::std::string::ToString::to_string(*s)).collect()",
-                    param.field
-                )
-            } else {
-                format!("::std::string::ToString::to_string(*{})", param.field)
-            })
+            "            {} => ::core::option::Option::Some(Self::{}{}),",
+            arm_pattern(page),
+            page.variant().expect("`Route` lists pages"),
+            fields(page, captured)
         )
         .unwrap();
     }
@@ -637,7 +699,7 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
             writeln!(
                 arms,
                 "            Self::{}{} => ::next::server::__private::write_path(f, &__NEXT_CONFIG, {segments}),",
-                page.variant,
+                page.variant().expect("`Route` lists pages"),
                 fields(page, |_| String::new())
             )
             .unwrap();
@@ -676,20 +738,53 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
 }
 
 /// The app's entry point, which the Adapters' entry crates and
-/// `next_test::app!()` call. Routing goes through `Route::parse`, so the
-/// server and `Route` always agree. With `unmatched`, the root Segment's
-/// region, a URL no page matches renders its not_found.rs inside its layout.
-/// With `global_error`, the app renders `app/global_error.rs` for a failure
-/// no error.rs caught.
-fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, code: &mut String) {
+/// `next_test::app!()` call, and the matcher it routes with: `routed`, the
+/// pages and route handlers, in matching order, with the same patterns as
+/// `Route::parse`, so the server and `Route` always agree about a page. With
+/// `unmatched`, the root Segment's region, a URL nothing matches renders its
+/// not_found.rs inside its layout. With `global_error`, the app renders
+/// `app/global_error.rs` for a failure no error.rs caught.
+fn write_app(routed: &[Routed], unmatched: Option<&Region>, global_error: bool, code: &mut String) {
     let clone = |param: &Param| {
         format!(
             "{}: ::core::clone::Clone::clone(&{})",
             param.field, param.field
         )
     };
+    // One arm per page or route handler, in matching order, so the first
+    // that matches wins as in Next.
+    let mut find = String::new();
+    for routed in routed {
+        let value = match routed.variant() {
+            Some(variant) => format!(
+                "{{
+                let route = Route::{variant}{};
+                \
+                 ::next::server::Matched::Page(::next::server::Page::new(move |parts| \
+                 __next_render(route, parts)))
+            }}",
+                fields(routed, captured)
+            ),
+            None => {
+                let folder = folder(&routed.module);
+                let params = routed
+                    .params()
+                    .map(|param| format!("{}: {}", param.field, captured(param)));
+                format!(
+                    "::next::server::Matched::RouteHandler({folder}::__next_route::handler({}))",
+                    params_value(&folder, params)
+                )
+            }
+        };
+        writeln!(
+            find,
+            "        {} => ::core::option::Option::Some({value}),",
+            arm_pattern(routed)
+        )
+        .unwrap();
+    }
     let mut arms = String::new();
-    for page in pages {
+    for page in routed.iter().filter(|r| r.variant().is_some()) {
         let page_folder = folder(&page.module);
         let page_params = params_value(&page_folder, page.params().map(clone));
         let metadata = metadata(
@@ -711,7 +806,7 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
         writeln!(
             arms,
             "        Route::{}{} => {{\n{}        }}",
-            page.variant,
+            page.variant().expect("only pages render"),
             fields(page, |_| String::new()),
             start(&calls, "            ")
         )
@@ -751,10 +846,18 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
          #[doc(hidden)]\n\
          #[cfg(not(next_islands))]\n\
          pub fn __next_app() -> ::next::App {{\n    \
-         ::next::App::new(|path| {{\n        \
-         let route = Route::parse(path)?;\n        \
-         ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
-         }})\n    .with_config(__NEXT_CONFIG){unmatched}{global_error}\n}}\n\n\
+         ::next::App::new(__next_find)\n    .with_config(__NEXT_CONFIG){unmatched}{global_error}\n}}\n\n\
+         /// The page or route handler that serves an encoded request path, matched\n\
+         /// in Next's order: static Segments first, then `[x]`, `[...x]` and\n\
+         /// `[[...x]]`. Its patterns are `Route::parse`'s, with the route handlers'\n\
+         /// among them.\n\
+         #[cfg(not(next_islands))]\n\
+         fn __next_find(path: &str) -> ::core::option::Option<::next::server::Matched> {{\n    \
+         let segments = ::next::server::__private::route_segments(&__NEXT_CONFIG, path)?;\n    \
+         let segments: ::std::vec::Vec<&str> =\n        \
+         segments.iter().map(::std::string::String::as_str).collect();\n    \
+         match segments.as_slice() {{\n{find}        \
+         _ => ::core::option::Option::None,\n    }}\n}}\n\n\
          /// Starts a page, then its Segments' regions from the innermost out: each\n\
          /// not-found boundary, loading boundary, Error boundary and layout wraps the\n\
          /// `Children` of the one before, and each layout is given its Segment's\n\
@@ -765,6 +868,39 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
          match route {{\n{arms}    }}\n}}\n"
     )
     .unwrap();
+}
+
+/// The slice pattern, with its guard, that matches the URL segments of
+/// `routed`: `["blog", slug]`, or `[rest @ ..] if !rest.is_empty()` for a
+/// catch-all.
+fn arm_pattern(routed: &Routed) -> String {
+    let mut pattern = Vec::new();
+    let mut guard = String::new();
+    for segment in &routed.segments {
+        match segment {
+            Segment::Static(name) => pattern.push(format!("{name:?}")),
+            Segment::Param(param) if param.is_catch_all() => {
+                pattern.push(format!("{} @ ..", param.field));
+                if param.kind == ParamKind::CatchAll {
+                    guard = format!(" if !{}.is_empty()", param.field);
+                }
+            }
+            Segment::Param(param) => pattern.push(param.field.clone()),
+        }
+    }
+    format!("[{}]{guard}", pattern.join(", "))
+}
+
+/// The value of `param`, from what [`arm_pattern`] bound it to.
+fn captured(param: &Param) -> String {
+    if param.is_catch_all() {
+        format!(
+            "{}.iter().map(|s| ::std::string::ToString::to_string(*s)).collect()",
+            param.field
+        )
+    } else {
+        format!("::std::string::ToString::to_string(*{})", param.field)
+    }
 }
 
 /// The statements that run each of `calls`, which start a part on `parts`,
@@ -811,7 +947,7 @@ fn folder(module: &[String]) -> String {
 /// A page's variant fields as a pattern or struct literal: ` { a, b }`, with
 /// `value` giving each field's value (or nothing for shorthand), and nothing
 /// for a unit variant.
-fn fields(page: &Page, value: impl Fn(&Param) -> String) -> String {
+fn fields(page: &Routed, value: impl Fn(&Param) -> String) -> String {
     let fields: Vec<String> = page
         .params()
         .map(|param| match value(param) {

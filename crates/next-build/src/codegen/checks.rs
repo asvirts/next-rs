@@ -1,24 +1,25 @@
-//! The checks that stop a build when the pages found under `app/` can't be
-//! routed unambiguously, copied from Next's rules where Next has them.
+//! The checks that stop a build when the pages and route handlers found
+//! under `app/` can't be routed unambiguously, copied from Next's rules where
+//! Next has them.
 
 use std::collections::BTreeMap;
 
-use super::{Page, Param, Segment, pattern};
+use super::{Param, Routed, Segment, pattern};
 use crate::public::PublicFile;
 use crate::scan::ParamKind;
 
 /// Copied from Next: at any one place in the URL, the dynamic Segments of
-/// different pages must agree. `[a]` beside `[b]` (or `[...a]` beside
+/// different pages and route handlers must agree. `[a]` beside `[b]` (or `[...a]` beside
 /// `[...b]`) would make the param's name depend on which page matched;
 /// `[...a]` beside `[[...b]]` match the same URLs; and a page beside
 /// `[[...x]]` serves the URL that `[[...x]]` also matches with no segments.
-pub(super) fn check_siblings(pages: &[Page]) -> Result<(), String> {
+pub(super) fn check_siblings(pages: &[Routed]) -> Result<(), String> {
     /// The first page found under each kind of dynamic Segment at one place.
     #[derive(Default)]
     struct Place<'a> {
-        dynamic: Option<(&'a Param, &'a Page)>,
-        catch_all: Option<(&'a Param, &'a Page)>,
-        optional: Option<(&'a Param, &'a Page)>,
+        dynamic: Option<(&'a Param, &'a Routed)>,
+        catch_all: Option<(&'a Param, &'a Routed)>,
+        optional: Option<(&'a Param, &'a Routed)>,
     }
 
     // Keyed by the URL above the place, as written on disk: once two pages
@@ -81,37 +82,42 @@ pub(super) fn check_siblings(pages: &[Page]) -> Result<(), String> {
     Ok(())
 }
 
-/// Two pages that derive the same `Route` variant can't both exist; neither
-/// can two pages at the same URL.
-pub(super) fn check_variants(pages: &[Page]) -> Result<(), String> {
-    let mut seen: BTreeMap<&str, &Page> = BTreeMap::new();
-    for page in pages {
-        if let Some(other) = seen.insert(&page.variant, page) {
-            let url = pattern(&page.segments);
-            return Err(if url == pattern(&other.segments) {
-                format!(
-                    "{} and {} both serve `{url}`; Route groups add nothing to the URL, \
-                     so move or remove one of them",
-                    other.file.display(),
-                    page.file.display()
-                )
-            } else {
-                format!(
-                    "{} and {} both become `Route::{}`; rename a folder so their names differ",
-                    other.file.display(),
-                    page.file.display(),
-                    page.variant
-                )
-            });
+/// No two pages or route handlers can serve the same URL, and no two pages
+/// can derive the same `Route` variant.
+pub(super) fn check_urls(routed: &[Routed]) -> Result<(), String> {
+    let mut urls: BTreeMap<String, &Routed> = BTreeMap::new();
+    for this in routed {
+        let url = pattern(&this.segments);
+        if let Some(other) = urls.insert(url.clone(), this) {
+            return Err(format!(
+                "{} and {} both serve `{url}`; Route groups add nothing to the URL, \
+                 so move or remove one of them",
+                other.file.display(),
+                this.file.display()
+            ));
+        }
+    }
+    let mut variants: BTreeMap<&str, &Routed> = BTreeMap::new();
+    for page in routed {
+        let Some(variant) = page.variant() else {
+            continue;
+        };
+        if let Some(other) = variants.insert(variant, page) {
+            return Err(format!(
+                "{} and {} both become `Route::{variant}`; rename a folder so their names differ",
+                other.file.display(),
+                page.file.display(),
+            ));
         }
     }
     Ok(())
 }
 
-/// A page and a `public/` file at the same URL can't both exist, as in Next:
-/// which one a visitor got would depend on the order the server checks them.
-/// Only a page with no dynamic Segment has a single URL a file could share.
-pub(super) fn check_public(pages: &[Page], public: &[PublicFile]) -> Result<(), String> {
+/// A page or route handler and a `public/` file at the same URL can't both
+/// exist, as in Next: which one a visitor got would depend on the order the
+/// server checks them. Only one with no dynamic Segment has a single URL a
+/// file could share.
+pub(super) fn check_public(pages: &[Routed], public: &[PublicFile]) -> Result<(), String> {
     for page in pages {
         let Some(names) = page
             .segments
@@ -129,11 +135,12 @@ pub(super) fn check_public(pages: &[Page], public: &[PublicFile]) -> Result<(), 
             .find(|f| f.segments.iter().eq(names.iter().copied()))
         {
             return Err(format!(
-                "{} and {} both serve `{}`; a page and a `public/` file can't share a URL, \
+                "{} and {} both serve `{}`; a {} and a `public/` file can't share a URL, \
                  so rename or remove one of them",
                 page.file.display(),
                 file.path.display(),
-                pattern(&page.segments)
+                pattern(&page.segments),
+                page.what()
             ));
         }
     }

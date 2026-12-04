@@ -6,14 +6,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use bytes::Bytes;
 use http::{Request, Response};
 use next_view::{AnyView, Error};
 
 use crate::config::AppConfig;
 use crate::context::{RequestContext, WithContext};
 use crate::head::{RequestHead, RequestKind};
-use crate::router::{self, Page};
-use crate::{Body, Platform};
+use crate::router::{self, Matched, Page};
+use crate::{Body, Platform, handler};
 
 /// How the app is being run. The generated entry crate fixes it, so a
 /// production binary can never behave as a dev one.
@@ -27,21 +28,23 @@ pub enum Mode {
     Test,
 }
 
-/// An app's pages, as generated from its `app/` folder by `next::app!()`. An
-/// Adapter serves it with [`App::service`].
+/// An app's pages and route handlers, as generated from its `app/` folder by
+/// `next::app!()`. An Adapter serves it with [`App::service`].
 #[derive(Clone)]
 pub struct App {
-    find: fn(&str) -> Option<Page>,
+    find: fn(&str) -> Option<Matched>,
     unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
     config: AppConfig,
 }
 
 impl App {
-    /// An app whose pages `find` looks up by encoded request path. The
-    /// generated `__next_app()` passes one built on `Route::parse`, so the
-    /// server and the app's `Route` can never disagree about a path.
-    pub fn new(find: fn(&str) -> Option<Page>) -> Self {
+    /// An app whose pages and route handlers `find` looks up by encoded
+    /// request path. The generated `__next_app()` passes one that matches
+    /// both kinds together, in Next's order, with the same patterns as
+    /// `Route::parse`, so the server and the app's `Route` can never disagree
+    /// about a page's path.
+    pub fn new(find: fn(&str) -> Option<Matched>) -> Self {
         Self {
             find,
             unmatched: None,
@@ -90,7 +93,7 @@ impl App {
         }
     }
 
-    pub(crate) fn find(&self, path: &str) -> Option<Page> {
+    pub(crate) fn find(&self, path: &str) -> Option<Matched> {
         (self.find)(path)
     }
 
@@ -124,7 +127,15 @@ pub struct AppService {
 /// The future an [`AppService`] returns.
 pub type ResponseFuture = Pin<Box<dyn Future<Output = Result<Response<Body>, Infallible>> + Send>>;
 
-impl<B> tower_service::Service<Request<B>> for AppService {
+/// The service takes any request body an Adapter has: hyper's, the Vercel
+/// runtime's or a Worker's, so long as it's `Send` with chunks that convert
+/// into `Bytes`. Only a route handler reads it.
+impl<B> tower_service::Service<Request<B>> for AppService
+where
+    B: http_body::Body + Send + 'static,
+    B::Data: Into<Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     type Response = Response<Body>;
     type Error = Infallible;
     type Future = ResponseFuture;
@@ -135,21 +146,105 @@ impl<B> tower_service::Service<Request<B>> for AppService {
 
     fn call(&mut self, req: Request<B>) -> ResponseFuture {
         let app = self.app.clone();
-        // The body isn't read yet: pages answer only GET and HEAD.
-        let (parts, _) = req.into_parts();
-        let method = parts.method.clone();
-        let uri = parts.uri.clone();
+        let (parts, body) = req.into_parts();
+        // Matching only parses the path; nothing runs until the router says.
+        let matched = app.find(parts.uri.path());
+        // Actions and the client router send the other kinds later.
+        let kind = match matched {
+            Some(Matched::RouteHandler(_)) => RequestKind::RouteHandler,
+            Some(Matched::Page(_)) | None => RequestKind::Document,
+        };
+        let head = RequestHead::from_parts(parts, kind);
+        let req = handler::Request::new(head.clone(), body);
         let ctx = Arc::new(RequestContext {
             platform: self.platform.clone(),
             mode: self.mode,
-            // Every request is a Document until route handlers, actions and
-            // the client router send the other kinds.
-            request: Some(RequestHead::from_parts(parts, RequestKind::Document)),
+            request: Some(head),
         });
         let platform = self.platform.clone();
         let mode = self.mode;
         Box::pin(WithContext::new(ctx, async move {
-            Ok(router::handle(&app, platform.files(), mode, &method, &uri).await)
+            Ok(router::handle(&app, platform.files(), mode, req, matched).await)
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use http_body::Body as _;
+    use tower_service::Service;
+
+    use super::*;
+    use crate::capability::{BoxFuture, Clock, Env};
+    use crate::{IntoResponse, RouteHandler, context};
+
+    struct NoClock;
+
+    impl Clock for NoClock {
+        fn now(&self) -> SystemTime {
+            SystemTime::UNIX_EPOCH
+        }
+
+        fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    struct NoEnv;
+
+    impl Env for NoEnv {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// The kind of the request the context holds, as a page or handler reads
+    /// it.
+    fn kind() -> String {
+        let ctx = context::current().expect("a request context");
+        format!("{:?}", ctx.request.as_ref().expect("a request").kind())
+    }
+
+    /// `/page` is a page and `/handler` a route handler; each answers the
+    /// kind of its request.
+    fn find(path: &str) -> Option<Matched> {
+        match path {
+            "/page" => Some(Matched::Page(Page::new(|_| AnyView::new(kind())))),
+            "/handler" => Some(Matched::RouteHandler(RouteHandler::new().method(
+                "get",
+                Some(Box::new(|_| {
+                    Box::pin(async { Ok(kind().into_response()) }) as handler::HandlerFuture
+                })),
+            ))),
+            _ => None,
+        }
+    }
+
+    /// The body `path` answers, polled to the end on this thread.
+    fn get(path: &str) -> String {
+        let platform = Platform::builder(NoClock, NoEnv).build();
+        let mut service = App::new(find).service(platform, Mode::Test);
+        let req = Request::get(path).body(Body::empty()).unwrap();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut fut = service.call(req);
+        let res = loop {
+            if let Poll::Ready(res) = fut.as_mut().poll(&mut cx) {
+                break res.unwrap();
+            }
+        };
+        let mut body = Box::pin(res.into_body());
+        let mut out = Vec::new();
+        while let Poll::Ready(Some(frame)) = body.as_mut().poll_frame(&mut cx) {
+            out.extend_from_slice(&frame.unwrap().into_data().unwrap());
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_page_request_is_a_document_and_a_handler_request_a_route_handler() {
+        assert!(get("/page").contains("Document"), "{}", get("/page"));
+        assert_eq!(get("/handler"), "RouteHandler");
     }
 }

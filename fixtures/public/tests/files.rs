@@ -87,3 +87,21 @@ async fn paths_cannot_climb_out_of_public() {
         assert_eq!(app.get(path).await.status(), 404, "{path}");
     }
 }
+
+#[next_test::test]
+async fn a_post_to_a_file_answers_405_allowing_get_and_head() {
+    let app = next_test::app!();
+
+    for method in ["POST", "PUT", "DELETE"] {
+        let req = Request::builder()
+            .method(method)
+            .uri("/robots.txt")
+            .body(())
+            .unwrap();
+        let res = app.request(req).await;
+
+        assert_eq!(res.status(), 405, "{method}");
+        assert_eq!(res.headers()["allow"], "GET, HEAD", "{method}");
+        assert!(res.bytes().is_empty(), "{method}");
+    }
+}

@@ -76,6 +76,33 @@
 //! for each request. Each is async and returns `Err(NoRequestContext)`
 //! outside a request.
 //!
+//! A `route.rs` in any Segment answers raw HTTP instead of rendering a page,
+//! as Next's `route.ts` does. It exports lowercase methods, each optional:
+//! `get`, `head`, `post`, `put`, `patch`, `delete` and `options`. Each takes
+//! nothing, a [`Request`], or a `Request` and the Segment's `Params`, may be
+//! an `async fn`, and returns anything [`IntoResponse`]: an
+//! `http::Response`, a [`Json`], a `String`, a `&'static str`, a
+//! `StatusCode`, a `(StatusCode, _)`, or `next::Result` of one of them.
+//!
+//! ```ignore
+//! // app/api/posts/[id]/route.rs
+//! use super::Params;
+//!
+//! pub async fn get(req: next::Request, params: Params) -> next::Result<next::Json<Post>> {
+//!     let post = find_post(&params.id).await.ok_or_else(next::not_found)?;
+//!     Ok(next::Json(post))
+//! }
+//! ```
+//!
+//! A method route.rs doesn't export answers 405 with `Allow`, `HEAD` falls
+//! back to `get` without the body, and `OPTIONS` answers 204 with `Allow`
+//! unless route.rs exports `options`. NotFound, Forbidden and Unauthorized
+//! answer an empty 404, 403 and 401, a Redirect its 307 or 308, and any
+//! other error a `text/plain` 500, with the full error in dev and only its
+//! digest in production. A Segment has a page or a route handler, never
+//! both; handlers and pages are matched together, the more specific URL
+//! first, and handlers need no root layout.
+//!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
 //! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
@@ -102,11 +129,14 @@ mod suspense;
 
 pub use link::Link;
 pub use next_macros::{component, rsx};
+/// The `http` crate, whose `Response`, `StatusCode` and header names a route
+/// handler answers with, so an app needn't depend on it itself.
+pub use next_server::http;
 pub use next_server::{
-    App, AppService, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, Metadata, Mode,
-    NoRequestContext, NotFound, Platform, Query, QueryError, Redirect, RequestHead, RequestKind,
-    Unauthorized, connection, cookies, env, forbidden, headers, not_found, permanent_redirect,
-    platform, redirect, search_params, unauthorized,
+    App, AppService, Body, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, IntoResponse, Json,
+    Metadata, Mode, NoRequestContext, NotFound, Platform, Query, QueryError, Redirect, Request,
+    RequestHead, RequestKind, Unauthorized, connection, cookies, env, forbidden, headers,
+    not_found, permanent_redirect, platform, redirect, search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;

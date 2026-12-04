@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn a_route_handler_needs_no_root_layout() {
+        let dir = app(&["api/route.rs", "(v1)/feed/route.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
+    fn a_route_handler_below_a_catch_all_is_an_error() {
+        let dir = app(&["layout.rs", "[...rest]/feed/route.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("below a catch-all Segment"), "{err}");
+    }
+
+    #[test]
     fn missing_root_layout_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("app")).unwrap();

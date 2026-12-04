@@ -11,7 +11,6 @@ use crate::scan::{Folder, Kind};
 const LATER_ROUTE_FILES: &[(&str, &str)] = &[
     ("template", "templates"),
     ("default", "parallel route fallbacks"),
-    ("route", "Route handlers"),
 ];
 
 /// Files beside `app/` that later milestones read, with what they're for.
