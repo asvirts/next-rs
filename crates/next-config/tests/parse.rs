@@ -278,6 +278,21 @@ fn a_base_path_is_checked_as_next_checks_it() {
 }
 
 #[test]
+fn a_base_path_must_match_the_path_a_browser_sends() {
+    for ok in ["/docs", "/my-app/v1.2", "/a_b/~c"] {
+        let config = parse(&format!("base_path = {ok:?}\n")).unwrap();
+        assert_eq!(config.base_path.as_deref(), Some(ok));
+    }
+    assert!(error("base_path = \"/a//b\"\n").contains("must not hold `//`"));
+    assert!(error("base_path = \"/a/./b\"\n").contains("must not hold `.` as a segment"));
+    for bad in ["/my docs", "/docs?x", "/docs#x", "/caf%C3%A9", "/café"] {
+        let err = error(&format!("base_path = {bad:?}\n"));
+        assert!(err.starts_with("next.toml:1:13: invalid `base_path`"), "{err}");
+        assert!(err.contains("letters, digits and"), "{err}");
+    }
+}
+
+#[test]
 fn a_cache_profile_name_must_be_an_identifier() {
     assert!(parse("[cache_life.blog_posts]\nrevalidate = 1\n").is_ok());
     let err = error("[cache_life.\"blog-posts\"]\nrevalidate = 1\n");

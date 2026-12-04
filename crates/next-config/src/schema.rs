@@ -301,15 +301,27 @@ impl Default for Dev {
     }
 }
 
-/// `base_path`, checked as Next checks it.
+/// `base_path`, checked as Next checks it. It is also compared with request
+/// paths as browsers send them, still encoded, so it may only hold what a
+/// path holds unencoded, and no empty or dot segments.
 fn base_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     let path = String::deserialize(deserializer)?;
+    let unencoded = |c: char| c.is_ascii_alphanumeric() || "/-._~!$&'()*+,;=:@".contains(c);
     let problem = if !path.starts_with('/') {
         Some("must start with `/`")
     } else if path.ends_with('/') {
         Some("must not end with `/`; to serve the app at the root, leave `base_path` out")
     } else if path.split('/').any(|segment| segment == "..") {
         Some("must not hold `..`")
+    } else if path.contains("//") {
+        Some("must not hold `//`")
+    } else if path.split('/').any(|segment| segment == ".") {
+        Some("must not hold `.` as a segment")
+    } else if !path.chars().all(unencoded) {
+        Some(
+            "may only hold letters, digits and `-._~!$&'()*+,;=:@` between its slashes, so that \
+             it matches the path a browser sends",
+        )
     } else {
         None
     };
