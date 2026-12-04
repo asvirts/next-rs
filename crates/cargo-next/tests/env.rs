@@ -144,8 +144,9 @@ fn start_loads_production_env_files_and_a_real_variable_wins() {
     )
     .unwrap();
     let server = Start::run_with_env(&app, &[("REAL_VAR", "real")]);
+    // After `- Local:` and, on a machine with a network, `- Network:`.
     assert_eq!(
-        server.next_line(),
+        server.wait_for_line(|l| !l.contains("- Network:")),
         "  - Environments: .env.production, .env"
     );
 
