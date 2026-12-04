@@ -17,6 +17,7 @@ use next_view::{Awaited, Error, Ready};
 use serde::de::DeserializeOwned;
 
 use crate::head::RequestHead;
+use crate::instrumentation::RouteType;
 use crate::outcome::{self, Outcome};
 use crate::route_files::{AwaitedFallible, Fallible};
 use crate::{Body, IntoResponse, Mode, context, failure, responses};
@@ -192,6 +193,7 @@ pub type HandlerCall = Box<dyn FnOnce(Request) -> HandlerFuture + Send>;
 /// builds one.
 pub struct RouteHandler {
     methods: Vec<(Method, HandlerCall)>,
+    route: &'static str,
 }
 
 impl RouteHandler {
@@ -200,7 +202,22 @@ impl RouteHandler {
     pub fn new() -> Self {
         Self {
             methods: Vec::new(),
+            route: "",
         }
+    }
+
+    /// This handler with the pattern of its route, as its folders spell it,
+    /// such as `/api/posts/[id]`: what its spans and `on_request_error`
+    /// report. The generated `__next_app()` passes it.
+    #[doc(hidden)]
+    pub fn with_route(mut self, route: &'static str) -> Self {
+        self.route = route;
+        self
+    }
+
+    /// The pattern of its route.
+    pub(crate) fn route(&self) -> &'static str {
+        self.route
     }
 
     /// This handler with `call` answering the method `name`, as route.rs
@@ -298,9 +315,14 @@ pub(crate) async fn respond(mut handler: RouteHandler, req: Request) -> Response
             Outcome::NotFound => (StatusCode::NOT_FOUND.into_response(), false),
             Outcome::Forbidden => (StatusCode::FORBIDDEN.into_response(), false),
             Outcome::Unauthorized => (StatusCode::UNAUTHORIZED.into_response(), false),
-            Outcome::Failure(error) => (failure(&error), false),
+            Outcome::Failure(error) => (failure(error), false),
         },
     };
+    // Its failure, or a response's own, such as a `Json` that didn't
+    // serialize, logged already.
+    if let Some(error) = failure::take_unreported(&mut res) {
+        failure::tell_app(&error, RouteType::RouteHandler).await;
+    }
     if let Some(cookies) = cookies {
         if keep_cookies {
             cookies.finish(res.headers_mut());
@@ -313,9 +335,10 @@ pub(crate) async fn respond(mut handler: RouteHandler, req: Request) -> Response
 
 /// The 500 a route handler's failure answers, as `text/plain`: the full
 /// error in dev and tests, and only its digest in production (ADR-0006).
-/// It's logged once, with its digest.
-pub(crate) fn failure(error: &Error) -> Response<Body> {
-    let digest = failure::log(error, "a route handler failed");
+/// It's logged once, with its digest, and marked for whoever sends the
+/// response to give to the app's `on_request_error`.
+pub(crate) fn failure(error: Error) -> Response<Body> {
+    let digest = failure::log(&error, "a route handler failed");
     // Outside a request, as when a test converts a response by hand, it's
     // as cautious as production.
     let mode = context::current().map_or(Mode::Production, |ctx| ctx.mode);
@@ -326,7 +349,9 @@ pub(crate) fn failure(error: &Error) -> Response<Body> {
         ),
         Mode::Development | Mode::Test => format!("{error:?}\n"),
     };
-    (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
+    let mut res = (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
+    failure::mark_unreported(&mut res, error);
+    res
 }
 
 /// Puts `$item`, a trait for route handler fns, under the

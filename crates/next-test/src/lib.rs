@@ -38,6 +38,7 @@ use std::any::Any;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -225,11 +226,45 @@ impl TestAppBuilder {
     /// Runs `app` on this Platform. Unless [`TestAppBuilder::files`] swapped
     /// them, it has no files: `next_test::app!(builder)` gives the app its
     /// `public/` folder as well.
+    ///
+    /// The first app built in a test process runs the `init` of the app's
+    /// `instrumentation.rs` on this Platform, since a global `tracing`
+    /// subscriber can only be installed once. If it fails, building this
+    /// app and every later one panics with its error.
     pub fn build(self, app: App) -> TestApp {
+        let platform = self.platform.build();
+        init_once(&app, &platform);
         TestApp {
-            service: app.service(self.platform.build(), Mode::Test),
+            service: app.service(platform, Mode::Test),
             clock: self.clock,
         }
+    }
+}
+
+/// Runs `app`'s `init` on `platform`, if this test process hasn't run it
+/// yet, and panics if it failed, now or the first time.
+fn init_once(app: &App, platform: &Platform) {
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    if !app.has_instrumentation() {
+        return;
+    }
+    let result = INIT.get_or_init(|| {
+        let (app, platform) = (app.clone(), platform.clone());
+        // On a thread of its own, since a test may already be inside a
+        // runtime, and `init` may not be `Send`.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("couldn't build a runtime for instrumentation.rs's `init`")
+                .block_on(app.init(platform, Mode::Test))
+                .map_err(|e| format!("{e:#}"))
+        })
+        .join()
+        .unwrap_or_else(|_| Err("it panicked".to_owned()))
+    });
+    if let Err(e) = result {
+        panic!("instrumentation.rs's `init` failed: {e}");
     }
 }
 

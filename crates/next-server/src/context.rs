@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::head::RequestHead;
+use crate::instrumentation::OnRequestError;
 use crate::set_cookie::CookieChanges;
 use crate::{Mode, Platform};
 
@@ -26,18 +27,44 @@ pub(crate) struct RequestContext {
     /// The cookies set and deleted so far, and whether they may be set
     /// where the request is now: only while a route handler runs.
     pub cookie_changes: Arc<CookieChanges>,
+    /// The pattern of the route the request is for, such as `/blog/[slug]`:
+    /// `/_not-found` when no page or route handler matches its URL, and
+    /// empty outside a request.
+    pub route: &'static str,
+    /// The app's `on_request_error`, which every failure in the request is
+    /// given to.
+    pub on_request_error: Option<OnRequestError>,
+    /// The request's `request` span, which the router records its route on.
+    pub span: tracing::Span,
 }
 
 impl RequestContext {
+    /// The context of a request for nothing, which only carries the
+    /// Platform, as under [`with_platform`].
+    pub(crate) fn platform_only(platform: Platform, mode: Mode) -> Self {
+        Self {
+            platform,
+            mode,
+            request: None,
+            cookie_changes: Arc::default(),
+            route: "",
+            on_request_error: None,
+            span: tracing::Span::none(),
+        }
+    }
+
     /// This context for the request with `head` in place of its own, as
-    /// middleware passes it on. Cookie changes are the request's, so
-    /// they're shared.
-    pub(crate) fn with_head(&self, head: RequestHead) -> Self {
+    /// middleware passes it on, for the route `route`. Cookie changes are the
+    /// request's, so they're shared, and so is its span.
+    pub(crate) fn with_head(&self, head: RequestHead, route: &'static str) -> Self {
         Self {
             platform: self.platform.clone(),
             mode: self.mode,
             request: Some(head),
             cookie_changes: self.cookie_changes.clone(),
+            route,
+            on_request_error: self.on_request_error,
+            span: self.span.clone(),
         }
     }
 }
@@ -85,15 +112,7 @@ pub fn with_platform<F: Future>(
     mode: Mode,
     fut: F,
 ) -> impl Future<Output = F::Output> {
-    WithContext::new(
-        Arc::new(RequestContext {
-            platform,
-            mode,
-            request: None,
-            cookie_changes: Arc::default(),
-        }),
-        fut,
-    )
+    WithContext::new(Arc::new(RequestContext::platform_only(platform, mode)), fut)
 }
 
 /// A future that runs with a request context installed during every poll.
@@ -114,6 +133,12 @@ impl<F> WithContext<F> {
 /// The request context installed for this poll, if any.
 pub(crate) fn current() -> Option<Arc<RequestContext>> {
     CURRENT.with(|c| c.borrow().clone())
+}
+
+/// The pattern of the route the current request is for, such as
+/// `/blog/[slug]`: empty outside a request.
+pub(crate) fn route() -> &'static str {
+    current().map_or("", |ctx| ctx.route)
 }
 
 /// Installs `ctx` until the returned guard drops, for the length of one

@@ -10,10 +10,12 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http::{Method, Response, StatusCode, Uri};
 use next_view::{AnyView, Children, Chunk, Error, Html, Pending, Render, View, ViewFn, stream};
+use tracing::Instrument;
 
 use crate::body::Chunks;
 use crate::context::{self, RequestContext, WithContext};
 use crate::handler::{self, Request, RouteHandler};
+use crate::instrumentation::RouteType;
 use crate::middleware::{self, Action, MiddlewareFuture};
 use crate::outcome::{self, BoundaryOutcome, Outcome};
 use crate::parts::Parts;
@@ -29,10 +31,30 @@ pub enum Matched {
     RouteHandler(RouteHandler),
 }
 
+impl Matched {
+    /// The pattern of the route matched, such as `/blog/[slug]`.
+    pub(crate) fn route(&self) -> &'static str {
+        match self {
+            Matched::Page(page) => page.route,
+            Matched::RouteHandler(handler) => handler.route(),
+        }
+    }
+}
+
+/// The route a request is for when no page or route handler matches its
+/// URL, as Next names it.
+pub(crate) const NOT_FOUND_ROUTE: &str = "/_not-found";
+
+/// The pattern of the route `matched` is, or [`NOT_FOUND_ROUTE`].
+pub(crate) fn route_of(matched: Option<&Matched>) -> &'static str {
+    matched.map_or(NOT_FOUND_ROUTE, Matched::route)
+}
+
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
 pub struct Page {
     render: Box<dyn FnOnce(&mut Parts) -> Children + Send>,
+    route: &'static str,
 }
 
 impl Page {
@@ -43,7 +65,17 @@ impl Page {
     pub fn new(render: impl FnOnce(&mut Parts) -> Children + Send + 'static) -> Self {
         Self {
             render: Box::new(render),
+            route: "",
         }
+    }
+
+    /// This page with the pattern of its route, as its folders spell it,
+    /// such as `/blog/[slug]`: what its spans and `on_request_error` report.
+    /// The generated `__next_app()` passes it.
+    #[doc(hidden)]
+    pub fn with_route(mut self, route: &'static str) -> Self {
+        self.route = route;
+        self
     }
 }
 
@@ -132,7 +164,8 @@ async fn run_middleware(
     req: Request,
     matched: Option<Matched>,
 ) -> Response<Body> {
-    let decided = match call((*req).clone()).await {
+    let span = tracing::info_span!(target: "next", "middleware", next.route = context::route());
+    let decided = match call((*req).clone()).instrument(span).await {
         Ok(decided) => decided,
         Err(error) => {
             let instead = match outcome::of(error) {
@@ -152,7 +185,14 @@ async fn run_middleware(
         Err(error) => return middleware_failed(error, app.global_error(), mode).await,
     };
     let (uri, matched) = match action {
-        Action::Respond(res) => return res,
+        Action::Respond(mut res) => {
+            // A response that a failure made, such as a `Json` that didn't
+            // serialize, is middleware's failure.
+            if let Some(error) = failure::take_unreported(&mut res) {
+                failure::tell_app(&error, RouteType::Middleware).await;
+            }
+            return res;
+        }
         Action::Redirect { target, permanent } => {
             return match middleware::redirect(&target, permanent) {
                 Ok(mut res) => {
@@ -181,7 +221,7 @@ async fn run_middleware(
     }
     let req = req.with_head(head.clone());
     let ctx = context::current().expect("middleware runs inside a request");
-    let ctx = Arc::new(ctx.with_head(head));
+    let ctx = Arc::new(ctx.with_head(head, route_of(matched.as_ref())));
     let mut res = WithContext::new(ctx, route(app, mode, method, req, matched, None)).await;
     downstream.finish(&mut res);
     res
@@ -203,21 +243,34 @@ async fn route(
     matched: Option<Matched>,
     instead: Option<BoundaryOutcome>,
 ) -> Response<Body> {
+    let route = context::route();
+    if let Some(ctx) = context::current() {
+        ctx.span.record("http.route", route);
+    }
     let page = match matched {
         Some(Matched::Page(page)) => page,
         Some(Matched::RouteHandler(handler)) => {
             return match instead {
                 Some(instead) => responses::status(instead.status()),
-                None => handler::respond(handler, req).await,
+                None => {
+                    let span =
+                        tracing::info_span!(target: "next", "route_handler", next.route = route);
+                    handler::respond(handler, req).instrument(span).await
+                }
             };
         }
         // Whatever the method, as in Next: there's no page to answer it.
         None => {
             return match (app.unmatched(), instead) {
-                (Some(page), instead) => render(page, instead, app.global_error(), mode).await,
+                (Some(page), instead) => {
+                    let span = tracing::info_span!(target: "next", "render", next.route = route);
+                    render(page, instead, app.global_error(), mode)
+                        .instrument(span)
+                        .await
+                }
                 (None, None) => responses::not_found(),
                 (None, Some(instead)) => {
-                    let (status, out) = built_in(instead.outcome(), mode);
+                    let (status, out) = built_in(instead.outcome(), mode).await;
                     finish(status, out, Pending::default(), app.global_error(), mode)
                 }
             };
@@ -227,19 +280,24 @@ async fn route(
     if instead.is_none() && method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page, instead, app.global_error(), mode).await
+    let span = tracing::info_span!(target: "next", "render", next.route = route);
+    render(page, instead, app.global_error(), mode)
+        .instrument(span)
+        .await
 }
 
 /// The response for `error`, which middleware failed with: global_error.rs
 /// renders it as the whole document, or the built-in 500 does, without one
-/// or if it fails too. Either way it's logged.
+/// or if it fails too. Either way it's logged and given to the app's
+/// `on_request_error`.
 async fn middleware_failed(
     error: Error,
     global_error: Option<fn(Error) -> AnyView>,
     mode: Mode,
 ) -> Response<Body> {
     let Some(render_global_error) = global_error else {
-        let digest = failure::log(&error, "middleware failed");
+        let (error, digest) =
+            failure::report(error, RouteType::Middleware, "middleware failed").await;
         let out = failure::server_error_document(&error, &digest, mode);
         return finish(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -249,7 +307,12 @@ async fn middleware_failed(
             mode,
         );
     };
-    failure::log(&error, "middleware failed; global_error.rs renders it");
+    let (error, _) = failure::report(
+        error,
+        RouteType::Middleware,
+        "middleware failed; global_error.rs renders it",
+    )
+    .await;
     let (mut out, pending) = document(Render::new(), render_global_error(error)).await;
     let (status, out, pending) = match out.take_failure() {
         None => (StatusCode::INTERNAL_SERVER_ERROR, out, pending),
@@ -257,7 +320,7 @@ async fn middleware_failed(
         Some(error) => match outcome::of(error) {
             Outcome::Redirect(target) => return responses::redirect_to(&target),
             outcome => {
-                let (status, out) = built_in(outcome, mode);
+                let (status, out) = built_in(outcome, mode).await;
                 (status, out, Pending::default())
             }
         },
@@ -351,6 +414,8 @@ fn finish(
         status,
         Body::stream(Streamed {
             ctx,
+            // The render's span, which stays open while the rest renders.
+            span: tracing::Span::current(),
             shell: Some(shell),
             pending,
             global_error,
@@ -379,7 +444,8 @@ async fn document(parts: Render, root: impl View + Send + 'static) -> (Html, Pen
 /// (ADR-0006). A failure goes to
 /// `global_error`, the app's global_error.rs, which replaces the root layout,
 /// so it renders as the whole document. Without one, or if it fails too, the
-/// failure gets the built-in 500.
+/// failure gets the built-in 500. Each failure is logged and given to the
+/// app's `on_request_error`.
 async fn uncaught(
     error: Error,
     global_error: Option<fn(Error) -> AnyView>,
@@ -387,7 +453,8 @@ async fn uncaught(
 ) -> Result<(StatusCode, Html, Pending), Response<Body>> {
     let outcome = match (outcome::of(error), global_error) {
         (Outcome::Failure(error), Some(global_error)) => {
-            failure::caught_by_global_error(&error);
+            let (error, _) =
+                failure::report(error, RouteType::Render, "global_error.rs caught a failure").await;
             let (mut out, pending) = document(Render::new(), global_error(error)).await;
             match out.take_failure() {
                 None => return Ok((StatusCode::INTERNAL_SERVER_ERROR, out, pending)),
@@ -400,30 +467,42 @@ async fn uncaught(
     match outcome {
         Outcome::Redirect(target) => Err(responses::redirect_to(&target)),
         outcome => {
-            let (status, out) = built_in(outcome, mode);
+            let (status, out) = built_in(outcome, mode).await;
             Ok((status, out, Pending::default()))
         }
     }
 }
 
 /// The framework's built-in document for `outcome`, which isn't a Redirect,
-/// and its status.
-fn built_in(outcome: Outcome, mode: Mode) -> (StatusCode, Html) {
+/// and its status. A failure is a render's: it's logged and given to the
+/// app's `on_request_error` first.
+async fn built_in(outcome: Outcome, mode: Mode) -> (StatusCode, Html) {
+    match outcome {
+        Outcome::Failure(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            failure::server_error(error, mode).await,
+        ),
+        outcome => built_in_outcome(outcome),
+    }
+}
+
+/// The framework's built-in document for `outcome`, which is NotFound,
+/// Forbidden or Unauthorized, and its status.
+fn built_in_outcome(outcome: Outcome) -> (StatusCode, Html) {
     match outcome {
         Outcome::NotFound => (StatusCode::NOT_FOUND, responses::not_found_document()),
         Outcome::Forbidden => (StatusCode::FORBIDDEN, responses::forbidden_document()),
         Outcome::Unauthorized => (StatusCode::UNAUTHORIZED, responses::unauthorized_document()),
-        Outcome::Failure(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            failure::server_error(&error, mode),
-        ),
-        Outcome::Redirect(_) => unreachable!("a Redirect has no document"),
+        Outcome::Failure(_) | Outcome::Redirect(_) => {
+            unreachable!("a failure or a Redirect has no built-in outcome document")
+        }
     }
 }
 
 /// A streamed document's body: the Shell, each pending boundary's content as
 /// it finishes, then the end of the document. The request context is
-/// installed while the boundaries render, as it was for the request future.
+/// installed while the boundaries render, as it was for the request future,
+/// and so is the render's span.
 ///
 /// The status went with the Shell, so a Late outcome is sent as a chunk the
 /// browser applies. One a boundary caught replaces that boundary's region,
@@ -431,15 +510,18 @@ fn built_in(outcome: Outcome, mode: Mode) -> (StatusCode, Html) {
 /// reaches the root replaces the contents of `body`, keeping the head:
 /// `global_error`'s page for a failure, or the built-in 404, 403, 401 or 500.
 /// A Redirect sends the browser to its target. Either way, nothing else is
-/// left to come but the end of the document.
+/// left to come but the end of the document. A failure is logged and given
+/// to the app's `on_request_error` before its page is sent.
 struct Streamed {
     ctx: Arc<RequestContext>,
+    span: tracing::Span,
     shell: Option<String>,
     pending: Pending,
     global_error: Option<fn(Error) -> AnyView>,
     mode: Mode,
-    /// global_error.rs's document, rendering after a Late failure reached
-    /// the root. In a mutex only so that the body is `Sync`.
+    /// The document replacing the body after a Late failure reached the
+    /// root: global_error.rs's, or the built-in 500. In a mutex only so that
+    /// the body is `Sync`.
     replacing_body: Option<Mutex<BoxFuture<(Html, Pending)>>>,
     tail: Option<String>,
 }
@@ -452,6 +534,8 @@ impl Chunks for Streamed {
             return Poll::Ready(Some(shell.into()));
         }
         let _context = context::enter(&self.ctx);
+        let span = self.span.clone();
+        let _span = span.enter();
         loop {
             if let Some(document) = &mut self.replacing_body {
                 let document = document.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -463,8 +547,15 @@ impl Chunks for Streamed {
                         self.pending = pending;
                         body_chunk(false, out)
                     }
-                    // Its own failure goes on, as before the commit.
-                    Some(error) => self.uncaught(outcome::of(error)),
+                    // Its own failure goes on, as before the commit: to the
+                    // built-in 500.
+                    Some(error) => match outcome::of(error) {
+                        Outcome::Failure(error) => {
+                            self.replace_body(error, None);
+                            continue;
+                        }
+                        outcome => self.uncaught(outcome),
+                    },
                 };
                 return Poll::Ready(Some(chunk.into()));
             }
@@ -476,20 +567,13 @@ impl Chunks for Streamed {
                         StatusCode::from_u16(status).expect("boundaries have valid statuses");
                     stream::region_chunk(id, responses::is_outcome_page(status), html.as_str())
                 }
-                Some(Chunk::Uncaught(error)) => {
-                    let outcome = match (outcome::of(error), self.global_error) {
-                        (Outcome::Failure(error), Some(global_error)) => {
-                            failure::caught_by_global_error(&error);
-                            self.replacing_body = Some(Mutex::new(Box::pin(document(
-                                Render::new(),
-                                global_error(error),
-                            ))));
-                            continue;
-                        }
-                        (outcome, _) => outcome,
-                    };
-                    self.uncaught(outcome)
-                }
+                Some(Chunk::Uncaught(error)) => match outcome::of(error) {
+                    Outcome::Failure(error) => {
+                        self.replace_body(error, self.global_error);
+                        continue;
+                    }
+                    outcome => self.uncaught(outcome),
+                },
             };
             return Poll::Ready(Some(chunk.into()));
         }
@@ -497,15 +581,38 @@ impl Chunks for Streamed {
 }
 
 impl Streamed {
-    /// The chunk for a Late `outcome` that reached the root and that
-    /// global_error.rs doesn't render: a Redirect's, or the built-in
-    /// document's body in place of the page's.
+    /// Starts the document that replaces the body for `error`, a Late
+    /// failure that reached the root: `global_error`'s page, or the built-in
+    /// 500 without one. The failure is logged and given to the app's
+    /// `on_request_error` first.
+    fn replace_body(&mut self, error: Error, global_error: Option<fn(Error) -> AnyView>) {
+        self.pending = Pending::default();
+        let mode = self.mode;
+        self.replacing_body = Some(Mutex::new(Box::pin(async move {
+            match global_error {
+                Some(global_error) => {
+                    let (error, _) = failure::report(
+                        error,
+                        RouteType::Render,
+                        "global_error.rs caught a failure",
+                    )
+                    .await;
+                    document(Render::new(), global_error(error)).await
+                }
+                None => (failure::server_error(error, mode).await, Pending::default()),
+            }
+        })));
+    }
+
+    /// The chunk for a Late `outcome`, which isn't a failure, that reached
+    /// the root: a Redirect's, or the built-in document's body in place of
+    /// the page's.
     fn uncaught(&mut self, outcome: Outcome) -> String {
         self.pending = Pending::default();
         match outcome {
             Outcome::Redirect(target) => stream::redirect_chunk(&target.location().to_string()),
             outcome => {
-                let (status, out) = built_in(outcome, self.mode);
+                let (status, out) = built_in_outcome(outcome);
                 body_chunk(responses::is_outcome_page(status), out)
             }
         }

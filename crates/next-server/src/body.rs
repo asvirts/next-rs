@@ -25,11 +25,30 @@ use crate::context::{self, RequestContext};
 #[derive(Default)]
 pub struct Body {
     inner: Inner,
+    /// The request's span, entered while the body is polled and closed once
+    /// it has ended. Boxed, as most bodies have none.
+    span: Option<Box<tracing::Span>>,
 }
 
 enum Inner {
     Full(Option<Bytes>),
     Stream(Box<dyn Chunks>),
+}
+
+impl Inner {
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        match self {
+            Inner::Full(chunk) => Poll::Ready(chunk.take()),
+            Inner::Stream(chunks) => {
+                let next = std::task::ready!(chunks.poll_chunk(cx));
+                if next.is_none() {
+                    // Drop the render as soon as it's done.
+                    *self = Inner::Full(None);
+                }
+                Poll::Ready(next)
+            }
+        }
+    }
 }
 
 impl Default for Inner {
@@ -50,6 +69,7 @@ impl Body {
         let chunk = chunk.into();
         Self {
             inner: Inner::Full((!chunk.is_empty()).then_some(chunk)),
+            span: None,
         }
     }
 
@@ -62,7 +82,17 @@ impl Body {
     pub(crate) fn stream(chunks: impl Chunks + 'static) -> Self {
         Self {
             inner: Inner::Stream(Box::new(chunks)),
+            span: None,
         }
+    }
+
+    /// This body inside `span`, the request's: entered while the body is
+    /// polled, and kept open until it has ended.
+    pub(crate) fn in_span(mut self, span: tracing::Span) -> Self {
+        if !http_body::Body::is_end_stream(&self) {
+            self.span = Some(Box::new(span));
+        }
+        self
     }
 
     /// A body that sends each chunk `stream` yields as it's ready, so a long
@@ -174,17 +204,16 @@ impl http_body::Body for Body {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        match &mut self.inner {
-            Inner::Full(chunk) => Poll::Ready(chunk.take().map(|c| Ok(Frame::data(c)))),
-            Inner::Stream(chunks) => {
-                let next = std::task::ready!(chunks.poll_chunk(cx));
-                if next.is_none() {
-                    // Drop the render as soon as it's done.
-                    self.inner = Inner::Full(None);
-                }
-                Poll::Ready(next.map(|c| Ok(Frame::data(c))))
-            }
+        let this = &mut *self;
+        let next = {
+            let _span = this.span.as_deref().map(tracing::Span::enter);
+            this.inner.poll_chunk(cx)
+        };
+        if matches!(this.inner, Inner::Full(None)) {
+            // The response has been sent: its span closes.
+            this.span = None;
         }
+        next.map(|next| next.map(|c| Ok(Frame::data(c))))
     }
 
     fn is_end_stream(&self) -> bool {

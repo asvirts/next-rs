@@ -9,10 +9,12 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http::{Request, Response};
 use next_view::{AnyView, Error};
+use tracing::Instrument;
 
 use crate::config::AppConfig;
 use crate::context::{RequestContext, WithContext};
 use crate::head::{RequestHead, RequestKind};
+use crate::instrumentation::{ErrorContext, InitFuture, Instrumentation, ReportFuture};
 use crate::middleware::{AppMiddleware, MiddlewareFuture};
 use crate::router::{self, Matched, Page};
 use crate::{Body, Platform, handler};
@@ -37,6 +39,7 @@ pub struct App {
     unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
     middleware: Option<AppMiddleware>,
+    instrumentation: Option<Instrumentation>,
     config: AppConfig,
 }
 
@@ -52,6 +55,7 @@ impl App {
             unmatched: None,
             global_error: None,
             middleware: None,
+            instrumentation: None,
             config: AppConfig::DEFAULT,
         }
     }
@@ -113,6 +117,45 @@ impl App {
     pub fn without_middleware(mut self) -> Self {
         self.middleware = None;
         self
+    }
+
+    /// This app with the hooks of its `instrumentation.rs`: `init`, which
+    /// [`App::init`] runs, and `on_request_error`, which every failure in a
+    /// request is given to. Each returns `None` when instrumentation.rs
+    /// doesn't export it. The generated `__next_app()` passes them.
+    #[doc(hidden)]
+    pub fn with_instrumentation(
+        mut self,
+        init: fn() -> Option<InitFuture>,
+        on_request_error: for<'a> fn(
+            &'a Error,
+            &'a RequestHead,
+            &'a ErrorContext,
+        ) -> Option<ReportFuture<'a>>,
+    ) -> Self {
+        self.instrumentation = Some(Instrumentation {
+            init,
+            on_request_error,
+        });
+        self
+    }
+
+    /// Runs the `init` of the app's `instrumentation.rs`, if it exports one,
+    /// with `platform` installed ambiently in `mode` and no request. An
+    /// Adapter calls it once, before it serves the first request, and stops
+    /// if it fails; `init` may install the app's `tracing` subscriber.
+    pub async fn init(&self, platform: Platform, mode: Mode) -> Result<(), Error> {
+        match &self.instrumentation {
+            Some(instrumentation) => instrumentation.init(platform, mode).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the app has an `instrumentation.rs`, whose `init`
+    /// [`App::init`] runs.
+    #[doc(hidden)]
+    pub fn has_instrumentation(&self) -> bool {
+        self.instrumentation.is_some()
     }
 
     /// The `tower::Service` that serves this app on `platform`.
@@ -189,6 +232,18 @@ where
             Some(Matched::RouteHandler(_)) => RequestKind::RouteHandler,
             Some(Matched::Page(_)) | None => RequestKind::Document,
         };
+        // Named and with fields as OpenTelemetry's HTTP conventions have
+        // them. The route is recorded once the request is routed, and the
+        // status once the response's head is ready; the span stays open
+        // until its body has ended.
+        let span = tracing::info_span!(
+            target: "next",
+            "request",
+            http.request.method = %parts.method,
+            url.path = parts.uri.path(),
+            http.route = tracing::field::Empty,
+            http.response.status_code = tracing::field::Empty,
+        );
         let head = RequestHead::from_parts(parts, kind).with_base_path(app.config().base_path);
         let req = handler::Request::new(head.clone(), body);
         let ctx = Arc::new(RequestContext {
@@ -196,11 +251,19 @@ where
             mode: self.mode,
             request: Some(head),
             cookie_changes: Arc::default(),
+            route: router::route_of(matched.as_ref()),
+            on_request_error: app.instrumentation.map(|i| i.on_request_error),
+            span: span.clone(),
         });
         let platform = self.platform.clone();
         let mode = self.mode;
+        let respond =
+            async move { router::handle(&app, platform.files(), mode, req, matched).await }
+                .instrument(span.clone());
         Box::pin(WithContext::new(ctx, async move {
-            Ok(router::handle(&app, platform.files(), mode, req, matched).await)
+            let res = respond.await;
+            span.record("http.response.status_code", res.status().as_u16());
+            Ok(res.map(|body| body.in_span(span)))
         }))
     }
 }

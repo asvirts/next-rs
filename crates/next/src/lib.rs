@@ -165,6 +165,39 @@
 //! [`Middleware::response_headers`], [`Middleware::cookies`] and
 //! [`Middleware::extension`].
 //!
+//! An `instrumentation.rs` beside `app/` hooks the app into its tracing, as
+//! Next's `instrumentation.ts` does. Both exports are optional. `init`, sync
+//! or async, returning `()` or `next::Result<()>`, runs once before the
+//! server takes requests, with the Platform installed: it installs the
+//! app's `tracing` subscriber or exporter, and the server exits if it fails.
+//! Without one, the server logs to stderr. `on_request_error(error: &Error,
+//! req: &RequestHead, ctx: &ErrorContext)`, sync or async, is given every
+//! failure in a render, a `metadata` export, a route handler or middleware,
+//! once, with the route's pattern, what failed and the digest the response
+//! shows; never NotFound, Forbidden, Unauthorized or a Redirect. An async
+//! one runs to completion inside the request.
+//!
+//! ```ignore
+//! // instrumentation.rs
+//! use next::instrumentation::ErrorContext;
+//! use next::{Error, RequestHead};
+//!
+//! pub fn init() {
+//!     tracing_subscriber::fmt().json().init();
+//! }
+//!
+//! pub async fn on_request_error(error: &Error, req: &RequestHead, ctx: &ErrorContext) {
+//!     tracker::report(error, req.path(), &ctx.route_path, &ctx.digest).await;
+//! }
+//! ```
+//!
+//! The framework's `tracing` spans, with target `next`, follow
+//! OpenTelemetry's HTTP conventions: `request`, with
+//! `http.request.method`, `url.path`, `http.route` and
+//! `http.response.status_code`, open until its body has been sent, and
+//! inside it `middleware`, `render` and `route_handler`, each with
+//! `next.route`, the route's pattern.
+//!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
 //! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
@@ -198,10 +231,11 @@ pub use next_server::cookie;
 /// handler answers with, so an app needn't depend on it itself.
 pub use next_server::http;
 pub use next_server::{
-    App, AppService, Body, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, IntoResponse, Json,
-    Metadata, Middleware, Mode, NoRequestContext, NotFound, Platform, Query, QueryError, Redirect,
-    Request, RequestHead, RequestKind, Unauthorized, connection, cookies, env, forbidden, headers,
-    not_found, permanent_redirect, platform, redirect, request_ext, search_params, unauthorized,
+    App, AppService, Body, Cookie, Cookies, ErrorContext, Forbidden, Headers, Href, IntoHref,
+    IntoResponse, Json, Metadata, Middleware, Mode, NoRequestContext, NotFound, Platform, Query,
+    QueryError, Redirect, Request, RequestHead, RequestKind, Unauthorized, connection, cookies,
+    env, forbidden, headers, not_found, permanent_redirect, platform, redirect, request_ext,
+    search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;
@@ -218,6 +252,13 @@ pub mod metadata {
 /// it is, and the [`Target`](middleware::Target) of a rewrite or redirect.
 pub mod middleware {
     pub use next_server::middleware::{Middleware, Outcome, Target};
+}
+
+/// What `instrumentation.rs`'s `on_request_error` is told about a failure:
+/// the [`ErrorContext`](instrumentation::ErrorContext) and its
+/// [`RouteType`](instrumentation::RouteType).
+pub mod instrumentation {
+    pub use next_server::instrumentation::{ErrorContext, RouteType};
 }
 
 /// The HTML writer and view types that `rsx!` expands to.

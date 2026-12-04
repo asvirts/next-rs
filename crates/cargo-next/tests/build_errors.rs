@@ -370,6 +370,43 @@ fn a_middleware_fn_with_the_wrong_signature_lists_the_signatures_it_accepts() {
 }
 
 #[test]
+fn instrumentation_fns_with_the_wrong_signature_list_the_signatures_they_accept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "wrong_instrumentation");
+    // `init` takes nothing, and `on_request_error` borrows what it's given.
+    write(
+        &app,
+        "instrumentation.rs",
+        "pub fn init(_port: u16) {}\n\n\
+         pub fn on_request_error(_error: next::Error) {}\n",
+    );
+
+    let stderr = build_fails(&app);
+    let errors: String = stderr
+        .lines()
+        .filter(|l| l.starts_with("error"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    error_line(
+        &errors,
+        "`instrumentation.rs` has an `init` fn next.rs can't call",
+    );
+    error_line(
+        &errors,
+        "`instrumentation.rs` has an `on_request_error` fn next.rs can't call",
+    );
+    for note in [
+        "this `init` fn has the wrong signature",
+        "an instrumentation.rs may export `pub fn init()`, which may be an `async fn`",
+        "an `init` that can fail returns `next::Result<()>` instead",
+        "this `on_request_error` fn has the wrong signature",
+        "pub fn on_request_error(error: &next::Error, req: &next::RequestHead, ctx: &next::ErrorContext)",
+    ] {
+        assert!(stderr.contains(note), "no `{note}` in:\n{stderr}");
+    }
+}
+
+#[test]
 fn parallel_and_intercepting_route_folders_are_not_supported_in_v0_1() {
     let tmp = tempfile::tempdir().unwrap();
     let folders = [
@@ -397,11 +434,7 @@ fn parallel_and_intercepting_route_folders_are_not_supported_in_v0_1() {
 fn route_files_of_later_milestones_are_not_supported_yet() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "later");
-    let files = [
-        "app/template.rs",
-        "app/blog/default.rs",
-        "instrumentation.rs",
-    ];
+    let files = ["app/template.rs", "app/blog/default.rs"];
     for file in files {
         write(&app, file, "");
     }

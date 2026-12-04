@@ -1,0 +1,19 @@
+[package]
+name = "fixture-instrumentation"
+description = "A fixture app with an instrumentation.rs: an `init` that runs once, an async `on_request_error` that records each failure, and failing pages, Suspense content, metadata, route handlers and middleware."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http.workspace = true
+next-test.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

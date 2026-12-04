@@ -91,7 +91,7 @@ impl<T: Serialize> IntoResponse for Json<T> {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(json))
                 .expect("static response parts are valid"),
-            Err(error) => crate::handler::failure(&error.into()),
+            Err(error) => crate::handler::failure(error.into()),
         }
     }
 }
