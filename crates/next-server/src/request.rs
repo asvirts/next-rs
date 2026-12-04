@@ -45,6 +45,22 @@ pub fn headers() -> impl Future<Output = Result<Headers, NoRequestContext>> + Se
     read(|head| head.headers().clone())
 }
 
+/// The value of type `T` middleware handed on with
+/// [`Middleware::with`](crate::Middleware::with), as a page, layout,
+/// component, `metadata` export or route handler sees it:
+/// `next::request_ext::<User>().await?`. `Ok(None)` when middleware didn't
+/// hand one on, or didn't run. Outside a request it returns
+/// `Err(NoRequestContext)`; it never panics.
+///
+/// Middleware resolves something once, such as the signed-in user, and
+/// everything that answers the request reads it as a typed value, rather
+/// than parsing a header.
+#[track_caller]
+pub fn request_ext<T: Clone + Send + Sync + 'static>()
+-> impl Future<Output = Result<Option<T>, NoRequestContext>> + Send + 'static {
+    read(|head| head.extensions().get::<T>().cloned())
+}
+
 /// Says that the code calling it renders for each request: it reads nothing,
 /// and resolves at once inside a request. Once pages prerender, a component
 /// that awaits it, say before it reads the clock, is never frozen at build

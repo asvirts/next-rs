@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use cookie::Cookie;
 use http::header::COOKIE;
-use http::{Extensions, HeaderMap, Method, Uri};
+use http::{Extensions, HeaderMap, HeaderValue, Method, Uri};
 use next_view::Error;
 
 use crate::query::Query;
@@ -56,6 +56,51 @@ impl RequestHead {
         self
     }
 
+    /// This head as middleware passes it on: with `headers` in place of the
+    /// request's own of the same names, `cookies` set, in its cookies and
+    /// its `Cookie` header, and `extensions` added.
+    pub(crate) fn passed_on(
+        mut self,
+        headers: &HeaderMap,
+        cookies: &CookieChanges,
+        extensions: Extensions,
+    ) -> Self {
+        if !headers.is_empty() || !cookies.is_empty() {
+            let mut map = HeaderMap::clone(&self.headers);
+            for name in headers.keys() {
+                map.remove(name);
+                for value in headers.get_all(name) {
+                    map.append(name, value.clone());
+                }
+            }
+            // A `Cookie` header middleware set is what the request sent.
+            let sent = Cookies::parse(&map);
+            if !cookies.is_empty() {
+                let now = cookies.apply(&sent.cookies);
+                let header = now
+                    .iter()
+                    .map(|cookie| cookie.encoded().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                map.remove(COOKIE);
+                if !now.is_empty()
+                    && let Ok(header) = HeaderValue::try_from(header)
+                {
+                    map.insert(COOKIE, header);
+                }
+                self.cookies = Cookies {
+                    cookies: now.into(),
+                    changes: None,
+                };
+            } else {
+                self.cookies = sent;
+            }
+            self.headers = Headers(Arc::new(map));
+        }
+        self.extensions.extend(extensions);
+        self
+    }
+
     /// The method, such as `GET`.
     pub fn method(&self) -> &Method {
         &self.method
@@ -91,7 +136,9 @@ impl RequestHead {
         self.kind
     }
 
-    /// The typed values middleware added to the request.
+    /// The typed values middleware added to the request with
+    /// [`Middleware::with`](crate::Middleware::with), which
+    /// [`next::request_ext`](crate::request_ext) reads too.
     pub fn extensions(&self) -> &Extensions {
         &self.extensions
     }

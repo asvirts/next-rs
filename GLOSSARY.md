@@ -85,7 +85,7 @@ A route file that answers HTTP requests for its segment with a raw response inst
 _Avoid_: API route, endpoint
 
 **Middleware**:
-The app's one function that sees each request before it is routed, for the paths it matches. It can let the request through, rewrite it to another page, redirect it, or answer it itself, and it runs before cached pages too.
+The app's one function that sees each request before it is routed, for the paths it matches. It can let the request through, rewrite it to another page, redirect it, or answer it itself, and it runs before cached pages too. A request it lets through or rewrites carries on the request headers, cookies and typed values it added, and the response gets the response headers and cookies it set.
 _Avoid_: Proxy, interceptor, filter
 
 **Request kind**:
@@ -109,7 +109,7 @@ The outcome a page, layout or component returns, as `Err(next::redirect(Route::A
 _Avoid_: Redirect error, raw redirect
 
 **Request read**:
-A call that reads the request being answered: `next::search_params()`, `next::cookies()`, `next::headers()` or `next::connection()`. It is async, works in any page, layout, component, `metadata` export or Route handler, and returns `Err(NoRequestContext)` outside a request. Only a Route handler can also set and delete cookies through `next::cookies()`; anywhere else that returns an error. Every one goes through the same hook, so that a prerender can treat it as making its region dynamic and say where it was called (ADR-0014).
+A call that reads the request being answered: `next::search_params()`, `next::cookies()`, `next::headers()`, `next::request_ext::<T>()` or `next::connection()`. It sees the request as Middleware passed it on. It is async, works in any page, layout, component, `metadata` export or Route handler, and returns `Err(NoRequestContext)` outside a request. Only a Route handler can also set and delete cookies through `next::cookies()`; anywhere else that returns an error. Every one goes through the same hook, so that a prerender can treat it as making its region dynamic and say where it was called (ADR-0014).
 _Avoid_: Request API, dynamic API, request accessor
 
 ### Rendering
