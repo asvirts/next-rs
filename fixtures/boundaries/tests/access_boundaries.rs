@@ -1,14 +1,10 @@
 //! Forbidden and unauthorized boundaries: a Segment's `forbidden.rs` or
 //! `unauthorized.rs` replaces its region when anything inside it returns
 //! Forbidden or Unauthorized, and renders inside the layouts above it with a
-//! 403 or 401. Error boundaries let both past, and neither is logged.
-
-use std::io;
-use std::sync::{Arc, Mutex};
+//! 403 or 401. Error boundaries let both past. That neither is logged is
+//! tested in `access_logging.rs`.
 
 use next_test::TestResponse;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::util::SubscriberInitExt;
 
 /// Asserts that `res` answers `status` with the app's own page inside the
 /// root and vault layouts, marked `noindex`, rather than a built-in page.
@@ -75,56 +71,4 @@ async fn unauthorized_with_no_unauthorized_rs_above_goes_past_error_rs_to_the_bu
     assert!(doc.select("body > header").is_empty(), "{doc}");
     assert!(doc.select(".feed-error").is_empty(), "{doc}");
     assert!(doc.select(".root-error").is_empty(), "{doc}");
-}
-
-#[next_test::test]
-async fn forbidden_and_unauthorized_are_never_logged_as_failures() {
-    let logs = Logs::default();
-    let _logging = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .finish()
-        .set_default();
-    let app = next_test::app!();
-
-    for path in ["/vault/locked", "/vault/private", "/feed/members"] {
-        let res = app.get(path).await;
-        assert!(res.status().is_client_error(), "{path}: {}", res.status());
-        assert_eq!(logs.take(), "", "{path} logged");
-    }
-    // A failure an Error boundary catches is logged, so the capture works.
-    assert_eq!(app.get("/blog").await.status(), 500);
-    assert!(
-        logs.take().contains("an Error boundary caught a failure"),
-        "nothing logged for /blog"
-    );
-}
-
-/// What the test's `tracing` subscriber has written.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    /// Everything written since the last call.
-    fn take(&self) -> String {
-        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
-    }
-}
-
-impl io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Logs {
-    type Writer = Logs;
-
-    fn make_writer(&'a self) -> Logs {
-        self.clone()
-    }
 }
