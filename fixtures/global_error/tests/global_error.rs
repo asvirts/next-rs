@@ -52,9 +52,15 @@ async fn not_found_goes_past_global_error_rs_to_the_built_in_404() {
     let res = next_test::app!().get("/missing").await;
 
     assert_eq!(res.status(), 404, "{}", res.text());
+    let doc = res.html();
     assert_eq!(
-        res.html().select("title").text(),
+        doc.select("title").text(),
         "404: This page could not be found"
+    );
+    assert_eq!(
+        doc.select(r#"meta[name="robots"]"#).attr("content"),
+        Some("noindex"),
+        "{doc}"
     );
 }
 

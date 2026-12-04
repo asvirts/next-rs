@@ -8,8 +8,10 @@ use next_view::Error;
 
 use crate::{Href, IntoHref};
 
-/// The page doesn't exist: the framework answers with its built-in 404, the
-/// same document an unmatched URL gets.
+/// The page doesn't exist: the nearest not-found boundary renders its
+/// `not_found.rs` inside the layouts above it, with a 404. With none above,
+/// the framework answers with its built-in 404, the document an unmatched URL
+/// gets in an app without a root not_found.rs.
 ///
 /// It converts into [`next::Error`](next_view::Error), so a page, layout or
 /// any component returns it as its `Err`, directly or through `?` from a

@@ -9,7 +9,6 @@ use crate::scan::{Folder, Kind};
 
 /// Route files of later milestones, by file stem, with what they're for.
 const LATER_ROUTE_FILES: &[(&str, &str)] = &[
-    ("not_found", "not-found boundaries"),
     ("template", "templates"),
     ("default", "parallel route fallbacks"),
     ("forbidden", "forbidden pages"),

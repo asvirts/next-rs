@@ -13,7 +13,14 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 5] = ["error", "global_error", "layout", "loading", "page"];
+const ROUTE_FILES: [&str; 6] = [
+    "error",
+    "global_error",
+    "layout",
+    "loading",
+    "not_found",
+    "page",
+];
 
 /// The Route files whose fn may take its Segment's `Params`.
 const TAKES_PARAMS: [&str; 2] = ["layout", "page"];
@@ -112,8 +119,8 @@ impl Page {
 ///
 /// The nesting copies Next's. From the outside in: the Segment's layout,
 /// then its Error boundary (`error.rs`), then its loading
-/// Suspense boundary (`loading.rs`), then its not-found boundaries (still to
-/// come), then the page or the next Segment's region.
+/// Suspense boundary (`loading.rs`), then its not-found boundary
+/// (`not_found.rs`), then the page or the next Segment's region.
 #[derive(Clone)]
 struct Region {
     /// The module path of the folder.
@@ -126,6 +133,8 @@ struct Region {
     error: bool,
     /// Whether it has a `loading.rs`.
     loading: bool,
+    /// Whether it has a `not_found.rs`.
+    not_found: bool,
 }
 
 pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, String> {
@@ -150,7 +159,17 @@ pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, S
     checks::check_public(&pages, public)?;
 
     write_route(&pages, base, &mut code);
-    write_app(&pages, root.file("global_error").is_some(), &mut code);
+    // An unmatched URL renders the root not_found.rs inside the root layout,
+    // which only `app/layout.rs` is: with the root layouts in Route groups,
+    // there's no telling which one, so the built-in 404 stays, as in Next.
+    let unmatched = (root.file("layout").is_some() && root.file("not_found").is_some())
+        .then(|| root_region(root));
+    write_app(
+        &pages,
+        unmatched.as_ref(),
+        root.file("global_error").is_some(),
+        &mut code,
+    );
     Ok(code)
 }
 
@@ -290,19 +309,17 @@ fn collect_pages(
     }
 
     let mut regions = regions.to_vec();
-    let region = Region {
-        folder: module.to_vec(),
-        params: params(&segments).count(),
-        layout: folder.file("layout").is_some(),
-        error: folder.file("error").is_some(),
-        loading: folder.file("loading").is_some(),
-    };
-    if region.layout || region.error || region.loading {
+    let region = Region::new(folder, module, params(&segments).count());
+    if region.layout || region.error || region.loading || region.not_found {
         regions.push(region);
     }
     let has_root_layout = regions.iter().any(|r| r.layout);
     // Every boundary renders inside a complete document, as a page does.
-    for (stem, what) in [("error", "error page"), ("loading", "loading state")] {
+    for (stem, what) in [
+        ("error", "error page"),
+        ("loading", "loading state"),
+        ("not_found", "not-found page"),
+    ] {
         if let Some(file) = folder.file(stem)
             && !has_root_layout
         {
@@ -348,6 +365,61 @@ fn collect_pages(
         collect_pages(child, &segments, &child_module, &regions, pages)?;
     }
     Ok(())
+}
+
+impl Region {
+    /// The region of `folder`, whose module path is `module` and whose
+    /// Segment's `Params` holds `params` of a page's params.
+    fn new(folder: &Folder, module: &[String], params: usize) -> Self {
+        Self {
+            folder: module.to_vec(),
+            params,
+            layout: folder.file("layout").is_some(),
+            error: folder.file("error").is_some(),
+            loading: folder.file("loading").is_some(),
+            not_found: folder.file("not_found").is_some(),
+        }
+    }
+
+    /// The calls that wrap `children` in this region, from the inside out,
+    /// each given the `children` the one before returned; `params` are the
+    /// layout's `Params` fields. With `loading` false, the loading boundary
+    /// is left out.
+    fn wrap(&self, params: impl Iterator<Item = String>, loading: bool) -> Vec<String> {
+        let folder = self.folder.join("::");
+        let mut calls = Vec::new();
+        if self.not_found {
+            calls.push(format!(
+                "::next::server::__private::not_found_boundary(\
+                 || {folder}::__next_not_found::call({folder}::not_found::not_found), children)"
+            ));
+        }
+        if self.loading && loading {
+            calls.push(format!(
+                "::next::server::__private::loading_boundary(\
+                 {folder}::__next_loading::call({folder}::loading::loading), children)"
+            ));
+        }
+        if self.error {
+            calls.push(format!(
+                "::next::server::__private::error_boundary(\
+                 |__error| {folder}::__next_error::call({folder}::error::error, __error), \
+                 children)"
+            ));
+        }
+        if self.layout {
+            let layout_params = params_value(&folder, params);
+            calls.push(format!(
+                "{folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children)"
+            ));
+        }
+        calls
+    }
+}
+
+/// The root Segment's region.
+fn root_region(root: &Folder) -> Region {
+    Region::new(root, &["app".to_owned()], 0)
 }
 
 /// A routed folder's `Params`: the params of every Segment from the root
@@ -535,9 +607,11 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
 
 /// The app's entry point, which the Adapters' entry crates and
 /// `next_test::app!()` call. Routing goes through `Route::parse`, so the
-/// server and `Route` always agree. With `global_error`, the app renders
-/// `app/global_error.rs` for a failure no error.rs caught.
-fn write_app(pages: &[Page], global_error: bool, code: &mut String) {
+/// server and `Route` always agree. With `unmatched`, the root Segment's
+/// region, a URL no page matches renders its not_found.rs inside its layout.
+/// With `global_error`, the app renders `app/global_error.rs` for a failure
+/// no error.rs caught.
+fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, code: &mut String) {
     let clone = |param: &Param| {
         format!(
             "{}: ::core::clone::Clone::clone(&{})",
@@ -554,41 +628,38 @@ fn write_app(pages: &[Page], global_error: bool, code: &mut String) {
         // Each region wraps the `children` the one below it returned, from
         // the inside out (see `Region`).
         for region in page.regions.iter().rev() {
-            let folder = region.folder.join("::");
-            if region.loading {
-                calls.push(format!(
-                    "::next::server::__private::loading_boundary(\
-                     {folder}::__next_loading::call({folder}::loading::loading), children)"
-                ));
-            }
-            if region.error {
-                calls.push(format!(
-                    "::next::server::__private::error_boundary(\
-                     |__error| {folder}::__next_error::call({folder}::error::error, __error), \
-                     children)"
-                ));
-            }
-            if region.layout {
-                let layout_params =
-                    params_value(&folder, page.params().take(region.params).map(clone));
-                calls.push(format!(
-                    "{folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children)"
-                ));
-            }
-        }
-        let (root, inner) = calls.split_last().expect("a page is always started");
-        let mut body = String::new();
-        for call in inner {
-            writeln!(body, "            let children = parts.start({call});").unwrap();
+            calls.extend(region.wrap(page.params().take(region.params).map(clone), true));
         }
         writeln!(
             arms,
-            "        Route::{}{} => {{\n{body}            parts.start({root})\n        }}",
+            "        Route::{}{} => {{\n{}        }}",
             page.variant,
-            fields(page, |_| String::new())
+            fields(page, |_| String::new()),
+            start(&calls, "            ")
         )
         .unwrap();
     }
+    // In place of a page, NotFound for the root not-found boundary to catch.
+    // The root loading state is left out: with the page known to be missing,
+    // there's nothing to wait for, and the 404 must be in the Shell.
+    let unmatched = match unmatched {
+        Some(root) => {
+            let mut calls = vec!["::next::server::__private::unmatched()".to_owned()];
+            calls.extend(root.wrap(std::iter::empty(), false));
+            write!(
+                code,
+                "\n/// Starts what an unmatched URL renders: the root not_found.rs inside\n\
+                 /// the root layout, with the root Error boundary around it.\n\
+                 #[cfg(not(next_islands))]\n\
+                 fn __next_render_unmatched(parts: &mut ::next::view::Render) -> ::next::Children {{\n\
+                 {}}}\n",
+                start(&calls, "    ")
+            )
+            .unwrap();
+            "\n    .with_unmatched(|| ::next::server::Page::new(__next_render_unmatched))"
+        }
+        None => "",
+    };
     let global_error = if global_error {
         "\n    .with_global_error(|__error| {\n        \
          app::__next_global_error::call(app::global_error::global_error, __error)\n    \
@@ -605,16 +676,29 @@ fn write_app(pages: &[Page], global_error: bool, code: &mut String) {
          ::next::App::new(|path| {{\n        \
          let route = Route::parse(path)?;\n        \
          ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
-         }}){global_error}\n}}\n\n\
+         }}){unmatched}{global_error}\n}}\n\n\
          /// Starts a page, then its Segments' regions from the innermost out: each\n\
-         /// loading boundary, Error boundary and layout wraps the `Children` of the\n\
-         /// one before, and each layout is given its Segment's `Params`. They all run\n\
-         /// concurrently.\n\
+         /// not-found boundary, loading boundary, Error boundary and layout wraps the\n\
+         /// `Children` of the one before, and each layout is given its Segment's\n\
+         /// `Params`. They all run concurrently.\n\
          #[cfg(not(next_islands))]\n\
          fn __next_render(route: Route, parts: &mut ::next::view::Render) -> ::next::Children {{\n    \
          match route {{\n{arms}    }}\n}}\n"
     )
     .unwrap();
+}
+
+/// The statements that start each of `calls` on `parts`, the first innermost,
+/// each given the `children` the one before returned, ending with the
+/// outermost's `Children`. Each line starts with `indent`.
+fn start(calls: &[String], indent: &str) -> String {
+    let (root, inner) = calls.split_last().expect("a page is always started");
+    let mut body = String::new();
+    for call in inner {
+        writeln!(body, "{indent}let children = parts.start({call});").unwrap();
+    }
+    writeln!(body, "{indent}parts.start({root})").unwrap();
+    body
 }
 
 /// The `Params` value of the folder module `folder`, from its `fields`

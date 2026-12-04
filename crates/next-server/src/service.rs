@@ -30,6 +30,7 @@ pub enum Mode {
 #[derive(Clone)]
 pub struct App {
     find: fn(&str) -> Option<Page>,
+    unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
 }
 
@@ -40,8 +41,19 @@ impl App {
     pub fn new(find: fn(&str) -> Option<Page>) -> Self {
         Self {
             find,
+            unmatched: None,
             global_error: None,
         }
+    }
+
+    /// This app with its own 404 for URLs no page matches: `unmatched` builds
+    /// the page they render, with a 404, in place of the built-in 404. The
+    /// generated `__next_app()` passes one when `app/layout.rs` and
+    /// `app/not_found.rs` both exist: the root not_found.rs inside the root
+    /// layout.
+    pub fn with_unmatched(mut self, unmatched: fn() -> Page) -> Self {
+        self.unmatched = Some(unmatched);
+        self
     }
 
     /// This app with a last-resort error page: `global_error` renders a
@@ -67,6 +79,10 @@ impl App {
 
     pub(crate) fn find(&self, path: &str) -> Option<Page> {
         (self.find)(path)
+    }
+
+    pub(crate) fn unmatched(&self) -> Option<Page> {
+        self.unmatched.map(|unmatched| unmatched())
     }
 
     pub(crate) fn global_error(&self) -> Option<fn(Error) -> AnyView> {

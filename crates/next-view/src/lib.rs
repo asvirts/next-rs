@@ -18,7 +18,7 @@ pub mod stream;
 pub use error::{__set_redacted, Error, Result};
 use render::Slot;
 pub use render::{
-    AsyncView, Awaited, Handler, IntoView, Pending, Ready, Render, Shell, error_boundary, suspense,
+    AsyncView, Awaited, Handler, IntoView, Pending, Ready, Render, Shell, catch_boundary, suspense,
 };
 
 /// The buffer a page is rendered into.
@@ -46,8 +46,9 @@ pub struct Html {
     /// The first error a view failed with, if any did, with how many holes
     /// came before it, so it can be ordered against failures in the holes.
     failure: Option<(usize, Error)>,
-    /// Whether an Error boundary in this markup caught a failure.
-    caught: bool,
+    /// The status of the first boundary in this markup, in document order,
+    /// that caught something and shows its handler's view.
+    caught: Option<u16>,
 }
 
 impl std::fmt::Debug for Html {
@@ -138,9 +139,11 @@ impl Html {
         self.failure.take().map(|(_, error)| error)
     }
 
-    /// Whether an Error boundary in this markup caught a failure, and shows
-    /// what its handler rendered in place of its content.
-    pub fn caught_failure(&self) -> bool {
+    /// The status of the first boundary in this markup, in document order,
+    /// that caught something and shows what its handler rendered in place of
+    /// its content: 500 for an Error boundary, 404 for a not-found boundary.
+    /// `None` if no boundary caught anything.
+    pub fn caught_status(&self) -> Option<u16> {
         self.caught
     }
 

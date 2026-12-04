@@ -9,6 +9,15 @@ use crate::{Body, Redirect};
 /// The methods a page answers.
 pub(crate) const PAGE_METHODS: &str = "GET, HEAD";
 
+/// Keeps search engines from indexing a page that answers with it.
+pub(crate) const NOINDEX: &str = r#"<meta name="robots" content="noindex">"#;
+
+/// Whether a page that answers `status` shows an outcome's Route file, such
+/// as not_found.rs, rather than real content, so it's marked [`NOINDEX`].
+pub(crate) fn is_outcome_page(status: StatusCode) -> bool {
+    status == StatusCode::NOT_FOUND
+}
+
 /// A complete HTML document.
 pub(crate) fn document(status: StatusCode, html: String) -> Response<Body> {
     Response::builder()
@@ -30,20 +39,24 @@ pub(crate) fn streamed_document(status: StatusCode, body: Body) -> Response<Body
         .expect("static response parts are valid")
 }
 
-/// The built-in 404, which an unmatched URL gets.
+/// The built-in 404, which an unmatched URL gets when the app has no root
+/// not_found.rs to render inside its root layout.
 pub(crate) fn not_found() -> Response<Body> {
     document(StatusCode::NOT_FOUND, not_found_document().into_string())
 }
 
-/// The built-in 404 document, which an unmatched URL and a page that returned
-/// NotFound both get. It's standalone rather than wrapped in the app's
-/// layouts, so it works even when a layout is what's broken.
+/// The built-in 404 document, which an unmatched URL and NotFound no
+/// not_found.rs caught both get. It's standalone rather than wrapped in the
+/// app's layouts, so it works even when a layout is what's broken. Like every
+/// not-found page, it's marked `noindex`.
 pub(crate) fn not_found_document() -> Html {
     let mut out = Html::new();
     out.raw(
-        "<!DOCTYPE html><html><head><title>404: This page could not be found</title></head>\
-         <body><h1>404</h1><p>This page could not be found.</p></body></html>",
+        "<!DOCTYPE html><html><head>\
+         <title>404: This page could not be found</title>",
     );
+    out.raw(NOINDEX);
+    out.raw("</head><body><h1>404</h1><p>This page could not be found.</p></body></html>");
     out
 }
 

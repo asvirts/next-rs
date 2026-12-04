@@ -1,6 +1,6 @@
 //! NotFound, from a page or a nested component, directly or through `?`,
-//! renders the built-in 404: the same standalone document an unmatched URL
-//! gets.
+//! renders the built-in 404 in an app with no not_found.rs: the same
+//! standalone document, marked `noindex`, that an unmatched URL gets.
 
 use next_test::{TestApp, TestResponse};
 
@@ -15,6 +15,11 @@ async fn assert_built_in_404(app: &TestApp, res: &TestResponse) {
     let doc = res.html();
     assert_eq!(doc.select("h1").text(), "404");
     assert!(doc.select("body.app-root").is_empty(), "{}", res.text());
+    assert_eq!(
+        doc.select(r#"head > meta[name="robots"]"#).attr("content"),
+        Some("noindex"),
+        "{doc}"
+    );
 }
 
 #[next_test::test]

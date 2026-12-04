@@ -35,6 +35,17 @@
 //! An app without one, or whose global_error.rs fails too, gets the
 //! framework's built-in 500.
 //!
+//! A page, layout or component that returns [`NotFound`] goes to the nearest
+//! not-found boundary: the `not_found.rs` of its Segment or a Segment above
+//! it. That exports `pub fn not_found() -> impl View` (sync or async), which
+//! renders in place of the Segment's page and everything below it, inside
+//! the layouts above, with a 404 and `<meta name="robots" content="noindex">`
+//! in `head`. As with error.rs, a Segment's not_found.rs sits inside its own
+//! layout, so NotFound from a layout goes to the not_found.rs above it. A URL
+//! no page matches renders `app/not_found.rs` inside `app/layout.rs` when
+//! both exist. Otherwise, and for NotFound no not_found.rs catches, the
+//! framework answers with its built-in 404, also marked `noindex`.
+//!
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
 //! concurrently inside the one request future, and the document is still

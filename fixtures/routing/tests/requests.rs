@@ -49,8 +49,15 @@ async fn an_unknown_url_gets_the_built_in_404_document() {
     assert!(res.text().starts_with("<!DOCTYPE html>"), "{}", res.text());
     let doc = res.html();
     assert_eq!(doc.select("h1").text(), "404");
-    // It's standalone: none of the app's layouts wrap it.
+    assert_eq!(
+        doc.select(r#"head > meta[name="robots"]"#).attr("content"),
+        Some("noindex"),
+        "{doc}"
+    );
+    // It's standalone: none of the app's layouts wrap it. The root layouts
+    // are in Route groups, so `(site)/not_found.rs` isn't used either.
     assert!(doc.select("body.site, body.shop").is_empty());
+    assert!(doc.select(".site-not-found").is_empty(), "{doc}");
 }
 
 #[next_test::test]

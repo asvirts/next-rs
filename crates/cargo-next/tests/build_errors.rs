@@ -230,7 +230,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "later");
     let files = [
-        "app/not_found.rs",
         "app/template.rs",
         "app/blog/default.rs",
         "app/blog/forbidden.rs",
@@ -243,7 +242,7 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
         write(&app, file, "");
     }
     // A private folder isn't routed, so its files are plain modules.
-    write(&app, "app/_lib/not_found.rs", "");
+    write(&app, "app/_lib/template.rs", "");
 
     let stderr = build_fails(&app);
     for file in files {
@@ -251,7 +250,7 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
         assert!(line.contains("not supported yet"), "{line}");
     }
     assert!(
-        !stderr.contains(&native("app/_lib/not_found.rs")),
+        !stderr.contains(&native("app/_lib/template.rs")),
         "{stderr}"
     );
 }
@@ -281,6 +280,12 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "app/blog/error.rs",
         "use next::{Error, View, rsx};\n\npub fn error(error: Error) -> impl View {\n    rsx! { p { \"{error}\" } }\n}\n",
     );
+    // Not-found pages take no params.
+    write(
+        &app,
+        "app/blog/not_found.rs",
+        "use next::{View, rsx};\n\npub fn not_found(slug: String) -> impl View {\n    rsx! { p { {slug} } }\n}\n",
+    );
     // No error at all.
     write(
         &app,
@@ -309,6 +314,10 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         error_line(&stderr, "has a `global_error` fn next.rs can't call"),
         &["app/global_error.rs"],
     );
+    names_files(
+        error_line(&stderr, "has a `not_found` fn next.rs can't call"),
+        &["app/blog/not_found.rs"],
+    );
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -322,6 +331,8 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "an error page that can fail returns `next::Result<impl View>` instead",
         "pub fn global_error(error: &next::Error) -> impl View",
         "its view renders `html` and `body` itself",
+        "pub fn not_found() -> impl View",
+        "a not-found page that can fail returns `next::Result<impl View>` instead",
     ] {
         assert!(
             stderr.contains(signature),

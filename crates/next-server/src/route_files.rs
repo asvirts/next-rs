@@ -8,9 +8,10 @@
 
 use std::future::Future;
 
+use http::StatusCode;
 use next_view::{AnyView, AsyncView, Awaited, Children, Error, Html, IntoView, Ready, View};
 
-use crate::{failure, outcome};
+use crate::{NotFound, failure, outcome};
 
 /// Puts `$item`, a trait for page fns, under the `on_unimplemented`
 /// diagnostic every page fn's error shares, with `$message` as its headline.
@@ -74,6 +75,22 @@ macro_rules! __error_fn_diagnostic {
             note = "an error.rs exports `pub fn error(error: &next::Error) -> impl View`, which may be an `async fn`",
             note = "it borrows the error, and may hold it across an `.await`; it takes no `Params`, as in Next",
             note = "an error page that can fail returns `next::Result<impl View>` instead"
+        )]
+        $item
+    };
+}
+
+/// [`__page_fn_diagnostic!`] for not-found fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __not_found_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `not_found` fn has the wrong signature",
+            note = "a not_found.rs exports `pub fn not_found() -> impl View`, which may be an `async fn`",
+            note = "a not-found page takes no `Params`, as in Next",
+            note = "a not-found page that can fail returns `next::Result<impl View>` instead"
         )]
         $item
     };
@@ -203,6 +220,39 @@ where
     }
 }
 
+crate::__not_found_fn_diagnostic! {
+    "`{Self}` isn't a `not_found` fn that next.rs can call",
+    /// A `not_found` fn: `not_found()`, sync or async. `Args` tells the impls
+    /// apart and is always inferred.
+    pub trait NotFoundFn<Args> {
+        /// Calls the not-found fn.
+        fn call(self) -> AnyView;
+    }
+}
+
+// As for `LoadingFn`, one impl each for sync and async fns.
+impl<F, V> NotFoundFn<Ready> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Ready>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
+impl<F, V> NotFoundFn<Awaited> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Awaited>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
 crate::__error_fn_diagnostic! {
     "`{Self}` isn't an `error` fn that next.rs can call",
     /// An `error` fn: `error(&error)`, sync or async. `Args` tells the impls
@@ -305,7 +355,8 @@ pub fn error_boundary(
     error: impl FnOnce(Error) -> AnyView + Send + 'static,
     children: Children,
 ) -> AnyView {
-    AnyView::new(next_view::error_boundary(
+    AnyView::new(next_view::catch_boundary(
+        StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
         Box::new(move |caught: Error| {
             if !outcome::is_failure(&caught) {
                 return Err(caught);
@@ -315,6 +366,50 @@ pub fn error_boundary(
         }),
         children,
     ))
+}
+
+/// A Segment's not-found boundary around `children`, its page or the next
+/// Segment's layout and everything below it. If anything in them returns
+/// NotFound, `not_found`, which calls the Segment's `not_found.rs`, renders
+/// in their place, and a Shell showing it answers 404. It sits inside the
+/// Segment's loading boundary, and so inside its own layout, whose NotFound
+/// goes to the boundary above, as in Next.
+///
+/// Failures and Redirects go past it. NotFound isn't a failure, so nothing
+/// is logged.
+pub fn not_found_boundary(
+    not_found: impl FnOnce() -> AnyView + Send + 'static,
+    children: Children,
+) -> AnyView {
+    outcome_boundary::<NotFound>(StatusCode::NOT_FOUND, not_found, children)
+}
+
+/// The boundary a Route file for the outcome `O` (NotFound now; Forbidden
+/// and Unauthorized later) puts around `children`: `view` replaces them if
+/// anything in them returns `O`, and a Shell showing it answers `status`.
+/// Everything else goes past it to the boundary above.
+fn outcome_boundary<O: std::error::Error + 'static>(
+    status: StatusCode,
+    view: impl FnOnce() -> AnyView + Send + 'static,
+    children: Children,
+) -> AnyView {
+    AnyView::new(next_view::catch_boundary(
+        status.as_u16(),
+        Box::new(move |caught: Error| {
+            if !caught.is::<O>() {
+                return Err(caught);
+            }
+            Ok(view())
+        }),
+        children,
+    ))
+}
+
+/// What an unmatched URL renders in place of a page: NotFound, which the
+/// root not-found boundary around it catches, so the root `not_found.rs`
+/// renders inside the root layout with a 404.
+pub fn unmatched() -> AnyView {
+    AnyView::new(Err::<(), Error>(NotFound.into()))
 }
 
 /// A Segment's loading Suspense boundary: `loading`, its `loading.rs`'s
@@ -433,6 +528,31 @@ macro_rules! __global_error_fn {
                 caught: $crate::__private::Error,
             ) -> $crate::__private::AnyView {
                 $crate::__private::ErrorFn::call(global_error, caught)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for a not-found page: declares the module `$name` with a
+/// `call` fn that calls a `not_found` fn through [`NotFoundFn`], under a
+/// trait whose `on_unimplemented` message is `$message`. A not-found page
+/// takes no `Params`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __not_found_fn {
+    ($name:ident, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__not_found_fn_diagnostic! {
+                $message,
+                pub trait NotFoundPage<A>: $crate::__private::NotFoundFn<A> {}
+            }
+
+            impl<F: $crate::__private::NotFoundFn<A>, A> NotFoundPage<A> for F {}
+
+            /// Calls `not_found`.
+            pub fn call<F: NotFoundPage<A>, A>(not_found: F) -> $crate::__private::AnyView {
+                $crate::__private::NotFoundFn::call(not_found)
             }
         }
     };
