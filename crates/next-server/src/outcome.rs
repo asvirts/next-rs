@@ -192,6 +192,44 @@ pub(crate) enum Outcome {
     Failure(Error),
 }
 
+/// NotFound, Forbidden or Unauthorized, which a page's boundaries render in
+/// place of the page when middleware returns one for its URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundaryOutcome {
+    NotFound,
+    Forbidden,
+    Unauthorized,
+}
+
+impl BoundaryOutcome {
+    /// The error a page returning this outcome would return.
+    pub(crate) fn error(self) -> Error {
+        match self {
+            Self::NotFound => NotFound.into(),
+            Self::Forbidden => Forbidden.into(),
+            Self::Unauthorized => Unauthorized.into(),
+        }
+    }
+
+    /// It as the outcome of an error.
+    pub(crate) fn outcome(self) -> Outcome {
+        match self {
+            Self::NotFound => Outcome::NotFound,
+            Self::Forbidden => Outcome::Forbidden,
+            Self::Unauthorized => Outcome::Unauthorized,
+        }
+    }
+
+    /// Its status: 404, 403 or 401.
+    pub(crate) fn status(self) -> http::StatusCode {
+        match self {
+            Self::NotFound => http::StatusCode::NOT_FOUND,
+            Self::Forbidden => http::StatusCode::FORBIDDEN,
+            Self::Unauthorized => http::StatusCode::UNAUTHORIZED,
+        }
+    }
+}
+
 /// Whether `error` is a failure, rather than NotFound, Forbidden,
 /// Unauthorized or a Redirect, which Error boundaries let past.
 pub(crate) fn is_failure(error: &Error) -> bool {

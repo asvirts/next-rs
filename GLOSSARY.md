@@ -88,6 +88,10 @@ _Avoid_: API route, endpoint
 The app's one function that sees each request before it is routed, for the paths it matches. It can let the request through, rewrite it to another page, redirect it, or answer it itself, and it runs before cached pages too.
 _Avoid_: Proxy, interceptor, filter
 
+**Request kind**:
+What a request is for, as middleware reads it with `req.kind()`: a whole document, a soft navigation, a prefetch, a server action, or a route handler. It is worked out from the URL as it was sent, so a middleware rewrite doesn't change it.
+_Avoid_: Request type, request mode
+
 **NotFound**:
 The outcome a page, layout or component returns, as `Err(next::not_found())`, `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The nearest Not-found boundary renders its not-found page with a 404, or the framework's built-in 404 when none applies, as for a URL no page matches, and nothing is logged.
 _Avoid_: 404 error, missing page

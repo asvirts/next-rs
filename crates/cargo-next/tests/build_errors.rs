@@ -294,6 +294,81 @@ fn a_route_handler_with_the_wrong_signature_names_its_file_and_the_signatures_it
     }
 }
 
+/// A middleware.rs whose `middleware` lets everything through, with
+/// `matcher` as its `MATCHER` line.
+fn middleware_with(matcher: &str) -> String {
+    format!(
+        "use next::{{Middleware, RequestHead}};\n\n{matcher}\n\n\
+         pub fn middleware(_req: RequestHead) -> Middleware {{\n    Middleware::next()\n}}\n"
+    )
+}
+
+#[test]
+fn a_matcher_that_isnt_a_list_of_string_literals_fails_the_build_at_its_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "computed");
+    write(
+        &app,
+        "middleware.rs",
+        &middleware_with(
+            "const DASHBOARD: &str = \"/dashboard\";\npub const MATCHER: &[&str] = &[DASHBOARD];",
+        ),
+    );
+
+    let stderr = build_fails(&app);
+    let line = error_line(&stderr, "`MATCHER` must be a list of string literals");
+    // The `DASHBOARD` in `&[DASHBOARD]`, on the file's fourth line.
+    assert!(line.contains("middleware.rs:4:32"), "{line}");
+}
+
+#[test]
+fn a_matcher_pattern_that_matches_no_route_fails_the_build_with_a_did_you_mean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "typo", &["app/dashboard/page.rs"]);
+    write(
+        &app,
+        "middleware.rs",
+        &middleware_with("pub const MATCHER: &[&str] = &[\"/dashbord/:path*\"];"),
+    );
+
+    let stderr = build_fails(&app);
+    let line = error_line(&stderr, "matches no page or route handler");
+    assert!(line.contains("middleware.rs:3:32"), "{line}");
+    assert!(line.contains("`/dashbord/:path*`"), "{line}");
+    assert!(line.contains("did you mean `/dashboard`"), "{line}");
+    names_files(line, &["app/dashboard/page.rs"]);
+}
+
+#[test]
+fn a_middleware_fn_with_the_wrong_signature_lists_the_signatures_it_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "wrong_middleware");
+    // A page's return type where a Middleware goes.
+    write(
+        &app,
+        "middleware.rs",
+        "pub fn middleware(_req: next::RequestHead) -> &'static str {\n    \"next\"\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    let errors: String = stderr
+        .lines()
+        .filter(|l| l.starts_with("error"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    error_line(
+        &errors,
+        "`middleware.rs` has a `middleware` fn next.rs can't call",
+    );
+    for note in [
+        "this `middleware` fn has the wrong signature",
+        "pub fn middleware(req: next::RequestHead) -> Middleware",
+        "middleware that can fail returns `next::Result<Middleware>` instead",
+    ] {
+        assert!(stderr.contains(note), "no `{note}` in:\n{stderr}");
+    }
+}
+
 #[test]
 fn parallel_and_intercepting_route_folders_are_not_supported_in_v0_1() {
     let tmp = tempfile::tempdir().unwrap();
@@ -325,7 +400,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let files = [
         "app/template.rs",
         "app/blog/default.rs",
-        "middleware.rs",
         "instrumentation.rs",
     ];
     for file in files {

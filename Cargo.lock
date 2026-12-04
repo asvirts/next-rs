@@ -400,6 +400,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-middleware"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
+name = "fixture-middleware-matcher"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-outcomes"
 version = "0.0.0"
 dependencies = [
@@ -833,6 +851,8 @@ name = "next-build"
 version = "0.0.1"
 dependencies = [
  "next-config",
+ "proc-macro2",
+ "syn 2.0.119",
  "tempfile",
 ]
 
@@ -875,6 +895,7 @@ dependencies = [
  "futures-core",
  "http",
  "http-body",
+ "next-config",
  "next-view",
  "serde",
  "serde_json",

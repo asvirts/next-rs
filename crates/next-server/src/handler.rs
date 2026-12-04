@@ -61,6 +61,12 @@ impl Request {
         }
     }
 
+    /// This request with the head `head`, as a middleware rewrite leaves it.
+    pub(crate) fn with_head(mut self, head: RequestHead) -> Self {
+        self.head = head;
+        self
+    }
+
     /// The whole body, once it has arrived.
     pub async fn bytes(self) -> Result<Bytes, Error> {
         let mut body = self.body.into_inner().unwrap_or_else(|e| e.into_inner());

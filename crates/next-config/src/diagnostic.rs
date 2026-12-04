@@ -133,6 +133,15 @@ pub(crate) fn did_you_mean<'a>(typo: &str, valid: &[&'a str]) -> Option<&'a str>
         .map(|(_, name)| name)
 }
 
+/// The candidate closest to `text`, however far: what a did-you-mean names
+/// when something must have meant one of `candidates`, such as the route a
+/// path pattern that matches none was meant for. `None` with no candidates.
+pub fn closest<'a>(text: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .min_by_key(|candidate| distance(text, candidate))
+}
+
 /// The edit distance between `a` and `b`, where swapping two neighbouring
 /// characters counts as one edit (optimal string alignment).
 fn distance(a: &str, b: &str) -> usize {

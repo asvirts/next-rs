@@ -19,6 +19,7 @@ mod handler;
 mod head;
 mod manifest;
 pub mod metadata;
+pub mod middleware;
 mod outcome;
 mod parts;
 mod public;
@@ -46,6 +47,7 @@ pub use head::{Cookies, Headers, RequestHead, RequestKind};
 pub use http;
 pub use manifest::Manifest;
 pub use metadata::Metadata;
+pub use middleware::Middleware;
 pub use outcome::{
     Forbidden, NotFound, Redirect, Unauthorized, forbidden, not_found, permanent_redirect,
     redirect, unauthorized,
@@ -66,6 +68,7 @@ pub mod __private {
         HandlerCall, HandlerFn, HandlerFuture, IntoHandlerOutput, NoHandler, RouteHandler,
         no_handlers,
     };
+    pub use crate::middleware::{MiddlewareFn, MiddlewareFuture};
     pub use crate::parts::Parts;
     pub use crate::route::{href, route_segments, write_path};
     pub use crate::route_files::{
@@ -76,8 +79,9 @@ pub mod __private {
     pub use crate::{
         __error_fn as error_fn, __forbidden_fn as forbidden_fn,
         __global_error_fn as global_error_fn, __layout_fn as layout_fn, __loading_fn as loading_fn,
-        __metadata_fn as metadata_fn, __not_found_fn as not_found_fn, __page_fn as page_fn,
-        __route_fn as route_fn, __unauthorized_fn as unauthorized_fn,
+        __metadata_fn as metadata_fn, __middleware_fn as middleware_fn,
+        __not_found_fn as not_found_fn, __page_fn as page_fn, __route_fn as route_fn,
+        __unauthorized_fn as unauthorized_fn,
     };
     pub use next_view::{AnyView, Children, Error};
 }

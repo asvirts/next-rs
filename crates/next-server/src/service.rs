@@ -13,6 +13,7 @@ use next_view::{AnyView, Error};
 use crate::config::AppConfig;
 use crate::context::{RequestContext, WithContext};
 use crate::head::{RequestHead, RequestKind};
+use crate::middleware::{AppMiddleware, MiddlewareFuture};
 use crate::router::{self, Matched, Page};
 use crate::{Body, Platform, handler};
 
@@ -35,6 +36,7 @@ pub struct App {
     find: fn(&str) -> Option<Matched>,
     unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
+    middleware: Option<AppMiddleware>,
     config: AppConfig,
 }
 
@@ -49,6 +51,7 @@ impl App {
             find,
             unmatched: None,
             global_error: None,
+            middleware: None,
             config: AppConfig::DEFAULT,
         }
     }
@@ -84,6 +87,34 @@ impl App {
         self
     }
 
+    /// This app with middleware: `call` runs before routing on each request
+    /// whose path a pattern of `matcher` matches, or on every request
+    /// without one, except for `public/` files and framework paths
+    /// (`/_next/…`). The generated `__next_app()` passes one that calls
+    /// `middleware.rs`'s `middleware`, with its `MATCHER`, which build.rs has
+    /// checked.
+    ///
+    /// # Panics
+    ///
+    /// If a pattern of `matcher` isn't a valid path pattern.
+    #[doc(hidden)]
+    pub fn with_middleware(
+        mut self,
+        call: fn(RequestHead) -> MiddlewareFuture,
+        matcher: Option<&[&str]>,
+    ) -> Self {
+        self.middleware = Some(AppMiddleware::new(call, matcher));
+        self
+    }
+
+    /// This app without its middleware, so a test can compare what the app
+    /// serves with and without it.
+    #[doc(hidden)]
+    pub fn without_middleware(mut self) -> Self {
+        self.middleware = None;
+        self
+    }
+
     /// The `tower::Service` that serves this app on `platform`.
     pub fn service(self, platform: Platform, mode: Mode) -> AppService {
         AppService {
@@ -103,6 +134,10 @@ impl App {
 
     pub(crate) fn global_error(&self) -> Option<fn(Error) -> AnyView> {
         self.global_error
+    }
+
+    pub(crate) fn middleware(&self) -> Option<&AppMiddleware> {
+        self.middleware.as_ref()
     }
 
     pub(crate) fn config(&self) -> &AppConfig {
@@ -225,8 +260,13 @@ mod tests {
 
     /// The body `path` answers, polled to the end on this thread.
     fn get(path: &str) -> String {
+        serve(App::new(find), path)
+    }
+
+    /// The body `app` answers for `path`.
+    fn serve(app: App, path: &str) -> String {
         let platform = Platform::builder(NoClock, NoEnv).build();
-        let mut service = App::new(find).service(platform, Mode::Test);
+        let mut service = app.service(platform, Mode::Test);
         let req = Request::get(path).body(Body::empty()).unwrap();
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut fut = service.call(req);
@@ -241,6 +281,25 @@ mod tests {
             out.extend_from_slice(&frame.unwrap().into_data().unwrap());
         }
         String::from_utf8(out).unwrap()
+    }
+
+    /// Middleware that rewrites `/to-handler` to `/handler` and `/to-page`
+    /// to `/page`.
+    fn rewrite(req: RequestHead) -> crate::middleware::MiddlewareFuture {
+        let target = match req.path() {
+            "/to-handler" => "/handler",
+            "/to-page" => "/page",
+            _ => return Box::pin(async { Ok(crate::Middleware::next()) }),
+        };
+        Box::pin(async move { Ok(crate::Middleware::rewrite(target)) })
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_kind_of_the_url_as_it_was_sent() {
+        let app = || App::new(find).with_middleware(rewrite, None);
+        assert_eq!(serve(app(), "/to-handler"), "Document");
+        assert_eq!(serve(app(), "/handler"), "RouteHandler");
+        assert!(serve(app(), "/to-page").contains("Document"));
     }
 
     #[test]

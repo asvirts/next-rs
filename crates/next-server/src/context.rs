@@ -28,6 +28,20 @@ pub(crate) struct RequestContext {
     pub cookie_changes: Arc<CookieChanges>,
 }
 
+impl RequestContext {
+    /// This context for the request with `head` in place of its own, as a
+    /// middleware rewrite leaves it. Cookie changes are the request's, so
+    /// they're shared.
+    pub(crate) fn rewritten(&self, head: RequestHead) -> Self {
+        Self {
+            platform: self.platform.clone(),
+            mode: self.mode,
+            request: Some(head),
+            cookie_changes: self.cookie_changes.clone(),
+        }
+    }
+}
+
 thread_local! {
     static CURRENT: RefCell<Option<Arc<RequestContext>>> = const { RefCell::new(None) };
 }

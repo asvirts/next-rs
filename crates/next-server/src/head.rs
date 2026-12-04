@@ -49,6 +49,13 @@ impl RequestHead {
         }
     }
 
+    /// This head with the URL `uri`, as a middleware rewrite leaves it. Its
+    /// kind stays the kind of the URL as it was sent.
+    pub(crate) fn with_uri(mut self, uri: Uri) -> Self {
+        self.uri = uri;
+        self
+    }
+
     /// The method, such as `GET`.
     pub fn method(&self) -> &Method {
         &self.method

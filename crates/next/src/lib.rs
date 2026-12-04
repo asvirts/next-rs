@@ -110,6 +110,44 @@
 //! that follow in the request see them. Anywhere else they return an error,
 //! since the response has started by then.
 //!
+//! A `middleware.rs` beside `app/` sees each request before it's routed, as
+//! Next's middleware does. It exports `pub fn middleware(req: RequestHead)`,
+//! which may be an `async fn`, returning a [`Middleware`] or
+//! `next::Result<Middleware>`: [`Middleware::next()`] lets the request
+//! through, [`Middleware::rewrite`] shows another page at the same URL,
+//! [`Middleware::redirect`] sends the visitor elsewhere with a 307 (or a 308
+//! with `.permanent()`), and [`Middleware::respond`] answers the request
+//! itself. An optional `pub const MATCHER: &[&str]` limits it to the paths
+//! its patterns match, in Next's syntax (`/dashboard/:path*`); without one it
+//! runs on every request but `public/` files and `/_next/…`. build.rs checks
+//! every pattern against the app's pages and route handlers.
+//!
+//! ```ignore
+//! // middleware.rs
+//! use next::{Middleware, RequestHead};
+//!
+//! use crate::Route;
+//!
+//! pub const MATCHER: &[&str] = &["/dashboard/:path*"];
+//!
+//! pub fn middleware(req: RequestHead) -> Middleware {
+//!     if req.cookies().has("session") {
+//!         Middleware::next()
+//!     } else {
+//!         Middleware::redirect(Route::Login)
+//!     }
+//! }
+//! ```
+//!
+//! NotFound, Forbidden or Unauthorized from middleware renders the URL's
+//! not-found, forbidden or unauthorized page with its status, a Redirect
+//! redirects, and any other error is a 500 through global_error.rs. It runs
+//! inside the request, so [`env`] and the request reads work, and
+//! [`RequestHead::kind`] says what the request is for. A test calls
+//! `middleware` directly and asks what it decided with
+//! [`Middleware::outcome`], [`Middleware::redirect_target`] and
+//! [`Middleware::rewrite_target`].
+//!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
 //! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
@@ -144,8 +182,8 @@ pub use next_server::cookie;
 pub use next_server::http;
 pub use next_server::{
     App, AppService, Body, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, IntoResponse, Json,
-    Metadata, Mode, NoRequestContext, NotFound, Platform, Query, QueryError, Redirect, Request,
-    RequestHead, RequestKind, Unauthorized, connection, cookies, env, forbidden, headers,
+    Metadata, Middleware, Mode, NoRequestContext, NotFound, Platform, Query, QueryError, Redirect,
+    Request, RequestHead, RequestKind, Unauthorized, connection, cookies, env, forbidden, headers,
     not_found, permanent_redirect, platform, redirect, search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
@@ -157,6 +195,12 @@ pub mod metadata {
     pub use next_server::metadata::{
         Author, Image, Metadata, OpenGraph, Robots, Title, Twitter, TwitterCard,
     };
+}
+
+/// [`Middleware`] and what a test asks it: which [`Outcome`](middleware::Outcome)
+/// it is, and the [`Target`](middleware::Target) of a rewrite or redirect.
+pub mod middleware {
+    pub use next_server::middleware::{Middleware, Outcome, Target};
 }
 
 /// The HTML writer and view types that `rsx!` expands to.

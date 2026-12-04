@@ -224,7 +224,7 @@ enum Kind {
     /// `Option<T>` prop is passed as a `T`.
     Optional,
     /// `#[prop(default)]` or `#[prop(default = expr)]`.
-    Default(Option<Expr>),
+    Default(Option<Box<Expr>>),
 }
 
 impl Prop {
@@ -267,7 +267,7 @@ impl Prop {
                     Meta::Path(p) if p.is_ident("optional") => kind = Kind::Optional,
                     Meta::Path(p) if p.is_ident("default") => kind = Kind::Default(None),
                     Meta::NameValue(nv) if nv.path.is_ident("default") => {
-                        kind = Kind::Default(Some(nv.value.clone()));
+                        kind = Kind::Default(Some(Box::new(nv.value.clone())));
                     }
                     _ => {
                         return Err(syn::Error::new(

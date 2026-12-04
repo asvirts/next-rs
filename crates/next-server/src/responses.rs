@@ -45,6 +45,15 @@ pub(crate) fn streamed_document(status: StatusCode, body: Body) -> Response<Body
         .expect("static response parts are valid")
 }
 
+/// A bare `status`, with no body, as a route handler's URL gets for
+/// NotFound, Forbidden or Unauthorized from middleware.
+pub(crate) fn status(status: StatusCode) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .body(Body::empty())
+        .expect("a status makes a valid response")
+}
+
 /// The built-in 404, which an unmatched URL gets when the app has no root
 /// not_found.rs to render inside its root layout.
 pub(crate) fn not_found() -> Response<Body> {

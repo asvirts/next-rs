@@ -1,5 +1,5 @@
 //! The request pipeline: the trailing-slash redirect, `public/` files,
-//! routing to pages and route handlers, the methods a page answers, the app's
+//! middleware, routing to pages and route handlers, the methods a page answers, the app's
 //! 404 for unmatched URLs, and the built-in 404 and 500.
 
 use std::future::Future;
@@ -12,9 +12,10 @@ use http::{Method, Response, StatusCode, Uri};
 use next_view::{AnyView, Children, Chunk, Error, Html, Pending, Render, View, ViewFn, stream};
 
 use crate::body::Chunks;
-use crate::context::{self, RequestContext};
+use crate::context::{self, RequestContext, WithContext};
 use crate::handler::{self, Request, RouteHandler};
-use crate::outcome::{self, Outcome};
+use crate::middleware::{self, Action, MiddlewareFuture};
+use crate::outcome::{self, BoundaryOutcome, Outcome};
 use crate::parts::Parts;
 use crate::{App, Body, Files, Mode, dev, failure, metadata, public, responses};
 
@@ -55,8 +56,8 @@ impl std::fmt::Debug for Page {
 /// Answers one request, in Next's order: the trailing-slash 308, then the
 /// `public/` files (Next's filesystem step), then `matched`, the page or
 /// route handler its URL matched, then the app's 404 (the root not_found.rs
-/// inside the root layout) or the built-in one. Middleware slots in before
-/// the files later. A HEAD gets the response a GET would, without the body.
+/// inside the root layout) or the built-in one, with the app's middleware
+/// between the files and routing. A HEAD gets the response a GET would, without the body.
 pub(crate) async fn handle(
     app: &App,
     files: &dyn Files,
@@ -101,26 +102,150 @@ async fn respond(
             responses::method_not_allowed()
         };
     }
+    match app.middleware().filter(|m| m.runs_on(uri.path())) {
+        Some(middleware) => run_middleware(app, middleware.call, mode, method, req, matched).await,
+        None => route(app, mode, method, req, matched, None).await,
+    }
+}
+
+/// Runs the app's middleware, `call`, on the request, then does what it
+/// decided: routes the request on, as it is or rewritten to another URL,
+/// redirects it, or sends the response it made.
+///
+/// An error it returns is the URL's, as though its page had returned it:
+/// NotFound, Forbidden and Unauthorized render the page's boundary page for
+/// it (the root not_found.rs for a URL no page matches, a bare status for a
+/// route handler's URL), and a Redirect redirects. Any other error is a
+/// failure: global_error.rs or the built-in 500 renders it, and it's logged.
+async fn run_middleware(
+    app: &App,
+    call: fn(crate::RequestHead) -> MiddlewareFuture,
+    mode: Mode,
+    method: &Method,
+    req: Request,
+    matched: Option<Matched>,
+) -> Response<Body> {
+    let decided = match call((*req).clone()).await {
+        Ok(decided) => decided,
+        Err(error) => {
+            let instead = match outcome::of(error) {
+                Outcome::Redirect(target) => return responses::redirect_to(&target),
+                Outcome::NotFound => BoundaryOutcome::NotFound,
+                Outcome::Forbidden => BoundaryOutcome::Forbidden,
+                Outcome::Unauthorized => BoundaryOutcome::Unauthorized,
+                Outcome::Failure(error) => {
+                    return middleware_failed(error, app.global_error(), mode).await;
+                }
+            };
+            return route(app, mode, method, req, matched, Some(instead)).await;
+        }
+    };
+    match decided.into_action() {
+        Action::Next => route(app, mode, method, req, matched, None).await,
+        Action::Respond(res) => res,
+        Action::Redirect { target, permanent } => match middleware::redirect(&target, permanent) {
+            Ok(res) => res,
+            Err(error) => middleware_failed(error, app.global_error(), mode).await,
+        },
+        Action::Rewrite(target) => {
+            let uri = match middleware::rewritten(req.uri(), &target) {
+                Ok(uri) => uri,
+                Err(error) => return middleware_failed(error, app.global_error(), mode).await,
+            };
+            // The request goes on as though it had been sent to `uri`, but
+            // keeps its kind, and the browser's URL stays as it was.
+            let matched = app.find(uri.path());
+            let head = (*req).clone().with_uri(uri);
+            let req = req.with_head(head.clone());
+            let ctx = context::current().expect("middleware runs inside a request");
+            let ctx = Arc::new(ctx.rewritten(head));
+            WithContext::new(ctx, route(app, mode, method, req, matched, None)).await
+        }
+    }
+}
+
+/// Routes the request to `matched`, the page or route handler its URL
+/// matched, or to the app's 404 (the root not_found.rs inside the root
+/// layout) or the built-in one.
+///
+/// With `instead`, middleware returned NotFound, Forbidden or Unauthorized
+/// for the URL: the page's boundaries render it in place of the page, which
+/// never runs, whatever the method, and a route handler's URL gets a bare
+/// status.
+async fn route(
+    app: &App,
+    mode: Mode,
+    method: &Method,
+    req: Request,
+    matched: Option<Matched>,
+    instead: Option<BoundaryOutcome>,
+) -> Response<Body> {
     let page = match matched {
         Some(Matched::Page(page)) => page,
-        Some(Matched::RouteHandler(handler)) => return handler::respond(handler, req).await,
+        Some(Matched::RouteHandler(handler)) => {
+            return match instead {
+                Some(instead) => responses::status(instead.status()),
+                None => handler::respond(handler, req).await,
+            };
+        }
         // Whatever the method, as in Next: there's no page to answer it.
         None => {
-            return match app.unmatched() {
-                Some(page) => render(page, app.global_error(), mode).await,
-                None => responses::not_found(),
+            return match (app.unmatched(), instead) {
+                (Some(page), instead) => render(page, instead, app.global_error(), mode).await,
+                (None, None) => responses::not_found(),
+                (None, Some(instead)) => {
+                    let (status, out) = built_in(instead.outcome(), mode);
+                    finish(status, out, Pending::default(), app.global_error(), mode)
+                }
             };
         }
     };
     // Server actions will claim POST to the page's URL later (ADR-0007).
-    if method != Method::GET && method != Method::HEAD {
+    if instead.is_none() && method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page, app.global_error(), mode).await
+    render(page, instead, app.global_error(), mode).await
 }
 
-/// Renders the page inside its layouts. They all run concurrently inside
-/// this one future, with no spawning, and the document comes out in order.
+/// The response for `error`, which middleware failed with: global_error.rs
+/// renders it as the whole document, or the built-in 500 does, without one
+/// or if it fails too. Either way it's logged.
+async fn middleware_failed(
+    error: Error,
+    global_error: Option<fn(Error) -> AnyView>,
+    mode: Mode,
+) -> Response<Body> {
+    let Some(render_global_error) = global_error else {
+        let digest = failure::log(&error, "middleware failed");
+        let out = failure::server_error_document(&error, &digest, mode);
+        return finish(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            out,
+            Pending::default(),
+            global_error,
+            mode,
+        );
+    };
+    failure::log(&error, "middleware failed; global_error.rs renders it");
+    let (mut out, pending) = document(Render::new(), render_global_error(error)).await;
+    let (status, out, pending) = match out.take_failure() {
+        None => (StatusCode::INTERNAL_SERVER_ERROR, out, pending),
+        // Its own failure goes on, as an error.rs's does.
+        Some(error) => match outcome::of(error) {
+            Outcome::Redirect(target) => return responses::redirect_to(&target),
+            outcome => {
+                let (status, out) = built_in(outcome, mode);
+                (status, out, Pending::default())
+            }
+        },
+    };
+    finish(status, out, pending, global_error, mode)
+}
+
+/// Renders the page inside its layouts, or, with `instead`, its boundaries'
+/// page for what middleware returned in place of it. They all run
+/// concurrently inside this one future, with no spawning, and the document
+/// comes out in order.
 /// So do their `metadata` exports, and the Shell's head carries the tags
 /// for the metadata of what it shows.
 ///
@@ -138,16 +263,17 @@ async fn respond(
 /// each Late outcome as it happens (see [`Streamed`]).
 async fn render(
     page: Page,
+    instead: Option<BoundaryOutcome>,
     global_error: Option<fn(Error) -> AnyView>,
     mode: Mode,
 ) -> Response<Body> {
-    let mut parts = Parts::new();
+    let mut parts = Parts::instead(instead);
     let root = (page.render)(&mut parts);
     let (parts, metadata) = parts.into_parts();
     let (mut out, pending) = document(parts, root).await;
     // A page, layout or component that returned `Err` outside a pending
     // boundary, and that no boundary caught, failed the whole page.
-    let (status, mut out, pending) = match out.take_failure() {
+    let (status, out, pending) = match out.take_failure() {
         // A boundary in the Shell that caught something shows its Route file
         // inside the layouts above it, with that boundary's status.
         None => {
@@ -166,6 +292,18 @@ async fn render(
             Err(redirect) => return redirect,
         },
     };
+    finish(status, out, pending, global_error, mode)
+}
+
+/// The response for a document whose Shell is `out`, with `pending`, the
+/// boundaries still rendering, to stream in after it.
+fn finish(
+    status: StatusCode,
+    mut out: Html,
+    pending: Pending,
+    global_error: Option<fn(Error) -> AnyView>,
+    mode: Mode,
+) -> Response<Body> {
     if pending.is_empty() {
         // The dev script reloads an error page too, once the fix is built.
         if mode == Mode::Development {
