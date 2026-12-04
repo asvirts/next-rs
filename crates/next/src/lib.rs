@@ -103,6 +103,13 @@
 //! both; handlers and pages are matched together, the more specific URL
 //! first, and handlers need no root layout.
 //!
+//! A route handler can also set cookies, as Next's can:
+//! `next::cookies().await?.set(("theme", "dark"))?` and
+//! `next::cookies().await?.delete("session")?` become `Set-Cookie` headers
+//! on its response, after any it sets itself, or on its Redirect, and reads
+//! that follow in the request see them. Anywhere else they return an error,
+//! since the response has started by then.
+//!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
 //! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
@@ -129,6 +136,9 @@ mod suspense;
 
 pub use link::Link;
 pub use next_macros::{component, rsx};
+/// The `cookie` crate, whose `SameSite` and `time` types a [`Cookie`] is
+/// built with, so an app needn't depend on it itself.
+pub use next_server::cookie;
 /// The `http` crate, whose `Response`, `StatusCode` and header names a route
 /// handler answers with, so an app needn't depend on it itself.
 pub use next_server::http;

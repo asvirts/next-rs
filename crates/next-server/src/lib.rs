@@ -30,10 +30,15 @@ mod route;
 mod route_files;
 mod router;
 mod service;
+mod set_cookie;
 
 pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
 pub use context::{NoRequestContext, env, platform, with_platform};
+/// The `cookie` crate, whose [`Cookie`], `SameSite` and `time` types a
+/// cookie is built with, so an app needn't depend on it itself.
+#[doc(no_inline)]
+pub use cookie;
 pub use cookie::Cookie;
 pub use handler::{Request, RouteHandler};
 pub use head::{Cookies, Headers, RequestHead, RequestKind};

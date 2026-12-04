@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::head::RequestHead;
+use crate::set_cookie::CookieChanges;
 use crate::{Mode, Platform};
 
 /// What a request carries ambiently.
@@ -22,6 +23,9 @@ pub(crate) struct RequestContext {
     /// The request's head, which Request reads read. `None` when there's a
     /// Platform but no request, as under [`with_platform`].
     pub request: Option<RequestHead>,
+    /// The cookies set and deleted so far, and whether they may be set
+    /// where the request is now: only while a route handler runs.
+    pub cookie_changes: Arc<CookieChanges>,
 }
 
 thread_local! {
@@ -72,6 +76,7 @@ pub fn with_platform<F: Future>(
             platform,
             mode,
             request: None,
+            cookie_changes: Arc::default(),
         }),
         fut,
     )

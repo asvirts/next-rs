@@ -1,5 +1,5 @@
 //! [`RequestHead`]: the request being answered, without its body, and the
-//! read-only views of it that Request reads return.
+//! views of it that Request reads return.
 
 use std::fmt;
 use std::ops::Deref;
@@ -8,8 +8,10 @@ use std::sync::Arc;
 use cookie::Cookie;
 use http::header::COOKIE;
 use http::{Extensions, HeaderMap, Method, Uri};
+use next_view::Error;
 
 use crate::query::Query;
+use crate::set_cookie::{Change, CookieChanges, SetCookieError};
 
 /// The head of the request being answered: its method, URL, headers and
 /// cookies, what kind of request it is, and the typed values middleware
@@ -148,14 +150,36 @@ impl fmt::Debug for Headers {
     }
 }
 
-/// The cookies a request sent, in the order it sent them, read-only.
+/// The request's cookies, in the order it sent them.
 ///
 /// [`next::cookies()`](crate::cookies) returns it:
 /// `next::cookies().await?.get("session")`. Values are percent-decoded, as
 /// Next decodes them. A name may repeat: [`get`](Cookies::get) gives the
 /// first, [`get_all`](Cookies::get_all) every one.
+///
+/// In a route handler, [`set`](Cookies::set) and
+/// [`delete`](Cookies::delete) change them: each change becomes a
+/// `Set-Cookie` header on the handler's response, and this handle and every
+/// later `next::cookies()` in the request see it, as in Next:
+///
+/// ```ignore
+/// pub async fn post() -> next::Result<&'static str> {
+///     next::cookies().await?.set(
+///         next::Cookie::build(("session", token())).http_only(true).secure(true),
+///     )?;
+///     Ok("signed in")
+/// }
+/// ```
+///
+/// Anywhere else, such as in a page, layout, component or `metadata`
+/// export, they return an error, since the response has started by then.
 #[derive(Clone, Default)]
-pub struct Cookies(Arc<[Cookie<'static>]>);
+pub struct Cookies {
+    cookies: Arc<[Cookie<'static>]>,
+    /// The request's cookie changes, which `set` and `delete` make: `None`
+    /// for a request head's own cookies, which are only what it sent.
+    changes: Option<Arc<CookieChanges>>,
+}
 
 impl Cookies {
     /// Parses every `Cookie` header in `headers`, in order. A pair that
@@ -168,32 +192,80 @@ impl Cookies {
             .flat_map(|value| Cookie::split_parse_encoded(value.to_owned()))
             .filter_map(Result::ok)
             .collect();
-        Self(cookies.into())
+        Self {
+            cookies: cookies.into(),
+            changes: None,
+        }
+    }
+
+    /// These cookies as they are once the request's `changes` apply, with
+    /// `set` and `delete` making more.
+    pub(crate) fn with_changes(&self, changes: Arc<CookieChanges>) -> Self {
+        Self {
+            cookies: changes.apply(&self.cookies).into(),
+            changes: Some(changes),
+        }
     }
 
     /// The first cookie called `name`.
     pub fn get(&self, name: &str) -> Option<&Cookie<'static>> {
-        self.0.iter().find(|cookie| cookie.name() == name)
+        self.cookies.iter().find(|cookie| cookie.name() == name)
     }
 
     /// Every cookie called `name`, in order.
     pub fn get_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Cookie<'static>> {
-        self.0.iter().filter(move |cookie| cookie.name() == name)
+        self.cookies
+            .iter()
+            .filter(move |cookie| cookie.name() == name)
     }
 
-    /// Whether the request sent a cookie called `name`.
+    /// Whether there's a cookie called `name`.
     pub fn has(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
 
     /// Every cookie, in order.
     pub fn iter(&self) -> impl Iterator<Item = &Cookie<'static>> {
-        self.0.iter()
+        self.cookies.iter()
+    }
+
+    /// Sets `cookie`, in a route handler: the handler's response sends it as
+    /// a `Set-Cookie` header, after any the handler set itself, and reads
+    /// that follow in the request see it. Its path is `/` unless it has one,
+    /// as in Next. Setting a name again replaces the earlier change.
+    ///
+    /// It takes a [`Cookie`], a `Cookie::build(..)` or a `(name, value)`
+    /// pair. Anywhere but a route handler it returns an error saying where
+    /// cookies can be set; so does a cookie whose domain or path can't be
+    /// written in a header.
+    pub fn set(&mut self, cookie: impl Into<Cookie<'static>>) -> Result<(), Error> {
+        let changes = self.changes.as_ref().ok_or(SetCookieError::ReadOnly)?;
+        let change = changes.set(cookie.into())?;
+        self.apply(&change);
+        Ok(())
+    }
+
+    /// Deletes the cookie `name`, in a route handler: the handler's response
+    /// sends it empty and expired, with the path `/`, as Next does, and
+    /// reads that follow in the request no longer see it. Anywhere but a
+    /// route handler it returns an error saying where cookies can be set.
+    pub fn delete(&mut self, name: &str) -> Result<(), Error> {
+        let changes = self.changes.as_ref().ok_or(SetCookieError::ReadOnly)?;
+        let change = changes.delete(name)?;
+        self.apply(&change);
+        Ok(())
+    }
+
+    /// Applies `change` to this handle's cookies.
+    fn apply(&mut self, change: &Change) {
+        let mut cookies = self.cookies.to_vec();
+        change.apply(&mut cookies);
+        self.cookies = cookies.into();
     }
 }
 
 impl fmt::Debug for Cookies {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.iter()).finish()
+        f.debug_list().entries(self.cookies.iter()).finish()
     }
 }
