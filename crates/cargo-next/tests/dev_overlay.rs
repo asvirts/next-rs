@@ -28,9 +28,9 @@ fn write_type_error(app: &Path) {
 /// Makes `app`'s server panic and exit as it starts, and returns its good
 /// `src/lib.rs`.
 ///
-/// No app code runs at startup in this milestone, so the app registers a
-/// function the loader runs before `main`, as code in a server's startup
-/// would run. It panics, then exits as a panicking `main` does.
+/// The app registers a function the loader runs before `main`, as a
+/// dependency's startup code would run. It panics, then exits as a
+/// panicking `main` does.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn break_startup(app: &Path) -> String {
     let lib = app.join("src/lib.rs");
@@ -160,6 +160,35 @@ fn a_server_that_panics_on_startup_shows_its_exit_status_and_panic_in_the_overla
     let (head, body) = get_document(dev.port, "/");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(body.contains("<h1>Started</h1>"), "{body}");
+}
+
+#[test]
+fn an_instrumentation_init_that_fails_shows_its_error_in_the_overlay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "init-fails");
+    let instrumentation = app.join("instrumentation.rs");
+    std::fs::write(
+        &instrumentation,
+        "pub async fn init() -> next::Result<()> {\n    \
+         Err(next::Error::msg(\"DATABASE_URL is not set\"))\n}\n",
+    )
+    .unwrap();
+    let dev = Dev::launch(&app);
+
+    let (head, body) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(body.contains("exit status: 1"), "{body}");
+    assert!(
+        body.contains("instrumentation.rs&#39;s `init` failed: DATABASE_URL is not set"),
+        "{body}"
+    );
+
+    // Fixing instrumentation.rs alone rebuilds and restarts the server.
+    let tab = EventStream::open(dev.port, EVENTS_PATH);
+    std::fs::write(&instrumentation, "pub async fn init() {}\n").unwrap();
+    assert_reload(&tab);
+    let (head, _) = get_document(dev.port, "/");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
 }
 
 #[test]
