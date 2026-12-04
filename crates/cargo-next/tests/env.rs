@@ -1,7 +1,7 @@
 //! `.env` loading through the real `cargo next` binary: each command loads
 //! its mode's files into the server's environment in Next's order, a real
-//! environment variable beats every file, and `dev` restarts the server
-//! without a build when a `.env` file changes.
+//! environment variable beats every file and is used to expand references,
+//! and `dev` restarts the server without a build when a `.env` file changes.
 
 mod common;
 
@@ -9,7 +9,7 @@ use std::path::Path;
 
 use common::{Dev, EVENTS_PATH, EventStream, Start, get, new_app};
 
-/// A home page that prints `GREETING` and `REAL_VAR`.
+/// A home page that prints `GREETING`, `REAL_VAR` and `EXPANDED`.
 fn write_env_page(app: &Path) {
     std::fs::write(
         app.join("app/page.rs"),
@@ -24,10 +24,12 @@ fn var(name: &str) -> String {
 pub fn page() -> impl View {
     let greeting = var("GREETING");
     let real = var("REAL_VAR");
+    let expanded = var("EXPANDED");
     rsx! {
         main {
             p { id: "greeting", {greeting} }
             p { id: "real", {real} }
+            p { id: "expanded", {expanded} }
         }
     }
 }
@@ -133,6 +135,14 @@ fn start_loads_production_env_files_and_a_real_variable_wins() {
             ".env.test",
         ],
     );
+    // References read the real environment, then the file of highest
+    // precedence.
+    let dot_env = std::fs::read_to_string(app.join(".env")).unwrap();
+    std::fs::write(
+        app.join(".env"),
+        format!("{dot_env}EXPANDED=\"${{GREETING}}, $REAL_VAR\"\n"),
+    )
+    .unwrap();
     let server = Start::run_with_env(&app, &[("REAL_VAR", "real")]);
     assert_eq!(
         server.next_line(),
@@ -143,4 +153,8 @@ fn start_loads_production_env_files_and_a_real_variable_wins() {
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(greeting(&body), "from .env.production");
     assert!(body.contains(r#"<p id="real">real</p>"#), "{body}");
+    assert!(
+        body.contains(r#"<p id="expanded">from .env.production, real</p>"#),
+        "{body}"
+    );
 }

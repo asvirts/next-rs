@@ -1,6 +1,6 @@
 //! `next::env` and the Test Platform's Env: the process environment plus
 //! `.env.test.local`, `.env.test` and `.env`, never `.env.local`, with
-//! per-test overrides.
+//! per-test overrides. References in the files are expanded.
 
 use next::NoRequestContext;
 use next_test::{TestApp, TestEnv};
@@ -59,4 +59,35 @@ async fn env_files_are_parsed_as_next_parses_them() {
     assert_eq!(var("DOUBLE").as_deref(), Some("line one\nline two"));
     assert_eq!(var("BACKTICK").as_deref(), Some(r#"it's "both""#));
     assert_eq!(var("EMPTY").as_deref(), Some(""));
+}
+
+#[next_test::test]
+async fn references_in_env_files_are_expanded() {
+    assert_eq!(
+        next::env("DATABASE_URL"),
+        Ok(Some("postgres://db.internal/app".to_owned()))
+    );
+    let res = next_test::app!().get("/").await;
+    assert_eq!(
+        res.html().select("#database").text(),
+        "postgres://db.internal/app"
+    );
+}
+
+#[next_test::test]
+async fn a_real_environment_variable_is_used_for_expansion_over_the_files() {
+    assert_eq!(
+        next::env("PACKAGE_URL"),
+        Ok(Some("postgres://fixture-env/app".to_owned()))
+    );
+}
+
+#[next_test::test]
+async fn a_per_test_override_is_used_for_expansion() {
+    let app = next_test::app!(TestApp::builder().env(TestEnv::new().set("DB_HOST", "localhost")));
+    let res = app.get("/").await;
+    assert_eq!(
+        res.html().select("#database").text(),
+        "postgres://localhost/app"
+    );
 }
