@@ -10,7 +10,8 @@
 //! reloads the tabs. A change to `next.toml` rebuilds, since build.rs
 //! compiles its values in; `[dev]` only takes effect on a restart. A
 //! `next.toml` or a `public/` created while `dev` runs is watched from then
-//! on, and rebuilds, so build.rs reads it.
+//! on, and rebuilds, so build.rs reads it. The dev script and its stream
+//! live under the app's `base_path`, as everything the app serves does.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -73,12 +74,13 @@ const OUTPUT_LINES: usize = 50;
 /// How long a crashed child server's output has to drain into the overlay.
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The dev script, served at [`CLIENT_PATH`]: reload the page when the app
-/// has been rebuilt.
-fn client_script() -> String {
+/// The dev script, served at [`CLIENT_PATH`] under `base_path`: reload the
+/// page when the app has been rebuilt.
+fn client_script(base_path: &str) -> String {
+    let events = format!("{base_path}{EVENTS_PATH}");
     format!(
         "// cargo next dev: reload the page when the app has been rebuilt.\n\
-         new EventSource({EVENTS_PATH:?}).addEventListener(\"reload\", () => location.reload());\n"
+         new EventSource({events:?}).addEventListener(\"reload\", () => location.reload());\n"
     )
 }
 
@@ -88,13 +90,15 @@ pub fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     let project = Project::discover()?;
     // A mistake in next.toml fails at once, before anything compiles. Once
     // `dev` is up, a later one shows in the overlay as a build error does.
-    let dev = next_config::load(&project.dir)?.dev;
+    let config = next_config::load(&project.dir)?;
+    let dev = config.dev;
     let host = host.unwrap_or_else(|| dev.host.clone());
     let addr = bind_address(&host, port.unwrap_or(dev.port))?;
+    let base_path = config.base_path.unwrap_or_default();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(project, dev, addr))
+    runtime.block_on(serve(project, dev, base_path, addr))
 }
 
 /// The address to listen on for `host`, an IP address or a name such as
@@ -122,7 +126,7 @@ fn bind_address(host: &str, port: u16) -> Result<SocketAddr> {
 /// and starts the server behind the proxy. Requests wait for the first
 /// build, and a failure shows in the overlay as any later one does, so `dev`
 /// stays up until it's stopped.
-async fn serve(project: Project, dev: Dev, addr: SocketAddr) -> Result<()> {
+async fn serve(project: Project, dev: Dev, base_path: String, addr: SocketAddr) -> Result<()> {
     let port = addr.port();
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
@@ -140,10 +144,12 @@ async fn serve(project: Project, dev: Dev, addr: SocketAddr) -> Result<()> {
 
     let (state_tx, state) = watch::channel(State::Building);
     let (reloads, _) = broadcast::channel(16);
+    let (base_path_tx, base_path) = watch::channel(base_path);
     let proxy = Proxy {
         client: Client::builder(TokioExecutor::new()).build_http(),
         state,
         reloads: reloads.clone(),
+        base_path,
     };
     let supervisor = Supervisor {
         project,
@@ -156,6 +162,7 @@ async fn serve(project: Project, dev: Dev, addr: SocketAddr) -> Result<()> {
         changes,
         state: state_tx,
         reloads,
+        base_path: base_path_tx,
     };
     tokio::select! {
         () = proxy.run(listener) => Ok(()),
@@ -450,6 +457,9 @@ struct Supervisor {
     changes: mpsc::UnboundedReceiver<Change>,
     state: watch::Sender<State>,
     reloads: broadcast::Sender<()>,
+    /// next.toml's `base_path` at the last build, which the proxy serves
+    /// the dev script and its stream under.
+    base_path: watch::Sender<String>,
 }
 
 impl Supervisor {
@@ -561,9 +571,13 @@ impl Supervisor {
 
     /// Reads next.toml again before a build, so a mistake in it shows
     /// without waiting for build.rs, and says when `[dev]` changed, since
-    /// its options only take effect on a restart.
+    /// its options only take effect on a restart. A new `base_path` moves
+    /// the dev script and its stream along with the app.
     fn check_config(&mut self) -> Result<()> {
-        let dev = next_config::load(&self.project.dir)?.dev;
+        let config = next_config::load(&self.project.dir)?;
+        self.base_path
+            .send_replace(config.base_path.unwrap_or_default());
+        let dev = config.dev;
         if dev != self.seen_dev {
             if dev != self.dev {
                 println!(
@@ -688,6 +702,9 @@ struct Proxy {
     client: HttpClient,
     state: watch::Receiver<State>,
     reloads: broadcast::Sender<()>,
+    /// The app's `base_path`, which the dev script and its stream live
+    /// under.
+    base_path: watch::Receiver<String>,
 }
 
 impl Proxy {
@@ -707,14 +724,15 @@ impl Proxy {
     }
 
     async fn handle(self, req: Request<Incoming>) -> Result<Response<ProxyBody>, Infallible> {
-        Ok(match req.uri().path() {
-            CLIENT_PATH => uncached_response(
+        let base_path = self.base_path.borrow().clone();
+        Ok(match req.uri().path().strip_prefix(base_path.as_str()) {
+            Some(CLIENT_PATH) => uncached_response(
                 StatusCode::OK,
-                client_script(),
+                client_script(&base_path),
                 "text/javascript; charset=utf-8",
             ),
-            EVENTS_PATH => self.events(),
-            _ => self.forward(req).await,
+            Some(EVENTS_PATH) => self.events(),
+            _ => self.forward(req, &base_path).await,
         })
     }
 
@@ -753,7 +771,7 @@ impl Proxy {
 
     /// Forwards a request to the child server, waiting for it while a
     /// rebuild is in progress.
-    async fn forward(&self, req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn forward(&self, req: Request<Incoming>, base_path: &str) -> Response<ProxyBody> {
         let document = is_document_request(&req);
         let (parts, body) = req.into_parts();
         // Buffered, so that the request can be sent again to a new server.
@@ -772,7 +790,9 @@ impl Proxy {
             let port = match state.wait_for(|s| *s != State::Building).await {
                 Ok(s) => match &*s {
                     State::Ready(port) => *port,
-                    State::Failed(overlay) => return overlay_response(overlay, document),
+                    State::Failed(overlay) => {
+                        return overlay_response(overlay, document, base_path);
+                    }
                     State::Building => unreachable!("waited for a server"),
                 },
                 Err(_) => {
@@ -824,10 +844,11 @@ fn is_document_request<B>(req: &Request<B>) -> bool {
 }
 
 /// The overlay: a document for a navigation, plain text for anything else.
-/// 500, as Next's dev server answers a page that fails to compile.
-fn overlay_response(overlay: &Overlay, document: bool) -> Response<ProxyBody> {
+/// 500, as Next's dev server answers a page that fails to compile. The
+/// document loads the dev script from under `base_path`.
+fn overlay_response(overlay: &Overlay, document: bool, base_path: &str) -> Response<ProxyBody> {
     let (body, content_type) = if document {
-        (overlay.html(), "text/html; charset=utf-8")
+        (overlay.html(base_path), "text/html; charset=utf-8")
     } else {
         (overlay.text(), "text/plain; charset=utf-8")
     };

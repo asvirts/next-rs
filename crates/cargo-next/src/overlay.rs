@@ -177,9 +177,9 @@ impl Overlay {
         }
     }
 
-    /// The overlay as a document. It loads the dev script, so the tab
-    /// reloads once a later build succeeds.
-    pub fn html(&self) -> String {
+    /// The overlay as a document. It loads the dev script, from under the
+    /// app's `base_path`, so the tab reloads once a later build succeeds.
+    pub fn html(&self, base_path: &str) -> String {
         let mut sections = String::new();
         for error in &self.errors {
             sections.push_str("<section>");
@@ -202,7 +202,7 @@ impl Overlay {
              {script}</body></html>",
             title = escape(self.title),
             summary = escape(&self.summary),
-            script = next_server::dev::script_tag(""),
+            script = next_server::dev::script_tag(base_path),
         )
     }
 
