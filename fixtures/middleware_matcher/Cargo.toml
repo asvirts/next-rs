@@ -1,0 +1,15 @@
+[package]
+name = "fixture-middleware-matcher"
+description = "A fixture app whose middleware.rs has a MATCHER: it runs only on the paths the MATCHER covers."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true
