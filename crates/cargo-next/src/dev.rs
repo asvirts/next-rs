@@ -208,6 +208,7 @@ fn watch_sources(
         dir.join("Cargo.toml"),
         dir.join("build.rs"),
         dir.join(next_config::FILE_NAME),
+        dir.join("middleware.rs"),
     ];
     let env_files: Vec<PathBuf> = Mode::Development
         .env_files()
