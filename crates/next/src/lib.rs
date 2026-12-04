@@ -25,8 +25,15 @@
 //! own layout, so a failing layout goes to the error.rs above it. It can
 //! [`downcast_ref`](Error::downcast_ref) to the app's own error types, and
 //! `{error}` shows the full error in dev and tests and only a digest in
-//! production, with the full error logged next to it. A failure no error.rs
-//! catches renders the framework's built-in 500.
+//! production, with the full error logged next to it.
+//!
+//! A failure no error.rs catches, including a root layout's own, goes to
+//! `app/global_error.rs`, the last resort. It exports
+//! `pub fn global_error(error: &next::Error) -> impl View` (sync or async)
+//! and replaces the root layout, so its view writes its own `html` and
+//! `body`, and the response is a 500. NotFound and a Redirect never reach it.
+//! An app without one, or whose global_error.rs fails too, gets the
+//! framework's built-in 500.
 //!
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
