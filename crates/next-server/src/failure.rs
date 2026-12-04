@@ -10,8 +10,13 @@ use crate::{Mode, responses};
 /// app's layouts, so it works even when a layout is what failed.
 pub(crate) fn server_error(error: &Error, mode: Mode) -> Html {
     let digest = log(error, "a page failed to render");
+    server_error_document(error, &digest, mode)
+}
+
+/// The built-in 500 document for `error`, logged already with `digest`.
+pub(crate) fn server_error_document(error: &Error, digest: &str, mode: Mode) -> Html {
     match mode {
-        Mode::Production => responses::server_error_with_digest(&digest),
+        Mode::Production => responses::server_error_with_digest(digest),
         Mode::Development | Mode::Test => {
             responses::server_error_with_message(&format!("{error:?}"))
         }

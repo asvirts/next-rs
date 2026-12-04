@@ -875,6 +875,7 @@ dependencies = [
  "futures-core",
  "http",
  "http-body",
+ "next-config",
  "next-view",
  "serde",
  "serde_json",

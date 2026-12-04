@@ -8,6 +8,7 @@ use next_view::{AnyView, Children, Error, Render};
 
 use crate::Metadata;
 use crate::metadata::Level;
+use crate::outcome::BoundaryOutcome;
 use crate::route_files::{self, MetadataFuture};
 
 /// A page's parts as they're started: the page, then each Segment's
@@ -27,6 +28,9 @@ pub struct Parts {
     /// How many of `levels`, from the innermost, a boundary that caught
     /// something replaced.
     replaced: Arc<AtomicUsize>,
+    /// What middleware returned for the URL, which renders in place of the
+    /// page.
+    instead: Option<BoundaryOutcome>,
 }
 
 /// What a boundary replaced, which it records once it catches something:
@@ -46,8 +50,21 @@ impl Cut {
 }
 
 impl Parts {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// Parts on which `outcome` renders in place of the page, which never
+    /// runs: middleware returned it for the page's URL.
+    pub(crate) fn instead(outcome: Option<BoundaryOutcome>) -> Self {
+        Self {
+            instead: outcome,
+            ..Self::default()
+        }
+    }
+
+    /// Starts what middleware returned for the URL in place of the page, for
+    /// the page's boundaries to catch, or `None` when the page renders. The
+    /// generated code calls this before it starts the page.
+    pub fn instead_of_page(&mut self) -> Option<Children> {
+        let outcome = self.instead?;
+        Some(self.start(AnyView::new(Err::<(), Error>(outcome.error()))))
     }
 
     /// Starts `view`, which has no metadata.
@@ -154,7 +171,10 @@ impl Parts {
     /// Starts what an unmatched URL renders in place of a page (see
     /// [`route_files::unmatched`]).
     pub fn unmatched(&mut self) -> Children {
-        self.start(route_files::unmatched())
+        match self.instead_of_page() {
+            Some(children) => children,
+            None => self.start(route_files::unmatched()),
+        }
     }
 
     /// What a boundary started now replaces: everything started so far.
