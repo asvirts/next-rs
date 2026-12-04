@@ -232,8 +232,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let files = [
         "app/template.rs",
         "app/blog/default.rs",
-        "app/blog/forbidden.rs",
-        "app/blog/unauthorized.rs",
         "app/api/route.rs",
         "middleware.rs",
         "instrumentation.rs",
@@ -286,6 +284,18 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "app/blog/not_found.rs",
         "use next::{View, rsx};\n\npub fn not_found(slug: String) -> impl View {\n    rsx! { p { {slug} } }\n}\n",
     );
+    // Neither do forbidden pages.
+    write(
+        &app,
+        "app/blog/forbidden.rs",
+        "use next::{View, rsx};\n\npub fn forbidden(slug: String) -> impl View {\n    rsx! { p { {slug} } }\n}\n",
+    );
+    // Copied from an error.rs: it isn't given an error.
+    write(
+        &app,
+        "app/blog/unauthorized.rs",
+        "use next::{Error, View, rsx};\n\npub fn unauthorized(error: &Error) -> impl View {\n    rsx! { p { \"{error}\" } }\n}\n",
+    );
     // No error at all.
     write(
         &app,
@@ -318,6 +328,14 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         error_line(&stderr, "has a `not_found` fn next.rs can't call"),
         &["app/blog/not_found.rs"],
     );
+    names_files(
+        error_line(&stderr, "has a `forbidden` fn next.rs can't call"),
+        &["app/blog/forbidden.rs"],
+    );
+    names_files(
+        error_line(&stderr, "has an `unauthorized` fn next.rs can't call"),
+        &["app/blog/unauthorized.rs"],
+    );
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -333,6 +351,10 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "its view renders `html` and `body` itself",
         "pub fn not_found() -> impl View",
         "a not-found page that can fail returns `next::Result<impl View>` instead",
+        "pub fn forbidden() -> impl View",
+        "a forbidden page that can fail returns `next::Result<impl View>` instead",
+        "pub fn unauthorized() -> impl View",
+        "an unauthorized page that can fail returns `next::Result<impl View>` instead",
     ] {
         assert!(
             stderr.contains(signature),

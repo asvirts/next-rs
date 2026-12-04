@@ -286,6 +286,7 @@ dependencies = [
  "next",
  "next-build",
  "next-test",
+ "tracing-subscriber",
 ]
 
 [[package]]

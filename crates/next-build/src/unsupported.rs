@@ -11,8 +11,6 @@ use crate::scan::{Folder, Kind};
 const LATER_ROUTE_FILES: &[(&str, &str)] = &[
     ("template", "templates"),
     ("default", "parallel route fallbacks"),
-    ("forbidden", "forbidden pages"),
-    ("unauthorized", "unauthorized pages"),
     ("route", "Route handlers"),
 ];
 
