@@ -328,6 +328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-global-error"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-link"
 version = "0.0.0"
 dependencies = [

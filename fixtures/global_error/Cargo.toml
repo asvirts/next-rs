@@ -1,0 +1,15 @@
+[package]
+name = "fixture-global-error"
+description = "A fixture app with `app/global_error.rs` and no error.rs: a failing page, a failing root layout, outcomes that go past it, and a failure it can't render."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true

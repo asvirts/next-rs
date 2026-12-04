@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use http::{Request, Response};
+use next_view::{AnyView, Error};
 
 use crate::context::{RequestContext, WithContext};
 use crate::router::{self, Page};
@@ -29,6 +30,7 @@ pub enum Mode {
 #[derive(Clone)]
 pub struct App {
     find: fn(&str) -> Option<Page>,
+    global_error: Option<fn(Error) -> AnyView>,
 }
 
 impl App {
@@ -36,7 +38,22 @@ impl App {
     /// generated `__next_app()` passes one built on `Route::parse`, so the
     /// server and the app's `Route` can never disagree about a path.
     pub fn new(find: fn(&str) -> Option<Page>) -> Self {
-        Self { find }
+        Self {
+            find,
+            global_error: None,
+        }
+    }
+
+    /// This app with a last-resort error page: `global_error` renders a
+    /// failure that no Error boundary caught, including a root layout's own,
+    /// as the whole document, in place of the built-in 500. The generated
+    /// `__next_app()` passes one that calls `app/global_error.rs`.
+    ///
+    /// It isn't given NotFound or a Redirect, and if its own view fails, the
+    /// built-in 500 shows that failure instead.
+    pub fn with_global_error(mut self, global_error: fn(Error) -> AnyView) -> Self {
+        self.global_error = Some(global_error);
+        self
     }
 
     /// The `tower::Service` that serves this app on `platform`.
@@ -50,6 +67,10 @@ impl App {
 
     pub(crate) fn find(&self, path: &str) -> Option<Page> {
         (self.find)(path)
+    }
+
+    pub(crate) fn global_error(&self) -> Option<fn(Error) -> AnyView> {
+        self.global_error
     }
 }
 

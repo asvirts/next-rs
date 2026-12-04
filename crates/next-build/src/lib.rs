@@ -196,6 +196,34 @@ mod tests {
     }
 
     #[test]
+    fn a_global_error_page_belongs_only_at_the_root_of_app() {
+        for folder in ["blog", "(site)"] {
+            let misplaced = format!("{folder}/global_error.rs");
+            let dir = app(&["layout.rs", "page.rs", &misplaced]);
+            let err = generate(&dir.path().join("app")).unwrap_err();
+            assert!(err.contains(folder), "{err}");
+            assert!(
+                err.contains("global_error.rs isn't at the root of `app/`"),
+                "{err}"
+            );
+            assert!(
+                err.contains("belongs only at `app/global_error.rs`"),
+                "{err}"
+            );
+        }
+
+        // It replaces the root layout, so it needs none above it.
+        let dir = app(&["(site)/layout.rs", "(site)/page.rs", "global_error.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+
+        // A private folder isn't routed, so its files are plain modules.
+        let dir = app(&["layout.rs", "_lib/global_error.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
     fn a_page_and_a_public_file_at_one_url_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

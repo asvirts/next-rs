@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http::{Method, Response, StatusCode, Uri};
-use next_view::{Children, Html, Pending, Render, View as _, ViewFn, stream};
+use next_view::{AnyView, Children, Error, Html, Pending, Render, View, ViewFn, stream};
 
 use crate::body::Chunks;
 use crate::context::{self, RequestContext};
@@ -78,7 +78,7 @@ async fn respond(
     if method != Method::GET && method != Method::HEAD {
         return responses::method_not_allowed();
     }
-    render(page, mode).await
+    render(page, app.global_error(), mode).await
 }
 
 /// Renders the page inside its layouts. They all run concurrently inside
@@ -87,37 +87,29 @@ async fn respond(
 /// The response is committed once the Shell is ready: everything outside the
 /// Suspense boundaries whose content hasn't finished, with each Error
 /// boundary in it that caught a failure showing its error.rs, which makes it
-/// a 500. If no boundary is pending, the whole document is one chunk. Otherwise the Shell goes first, with
-/// those boundaries' fallbacks, and the body renders the rest as it's
-/// polled, sending each boundary's content as it finishes.
-async fn render(page: Page, mode: Mode) -> Response<Body> {
+/// a 500. A failure no Error boundary caught replaces the whole document with
+/// `global_error`, the app's global_error.rs, or the built-in 500. If no
+/// boundary is pending, the whole document is one chunk. Otherwise the Shell
+/// goes first, with those boundaries' fallbacks, and the body renders the
+/// rest as it's polled, sending each boundary's content as it finishes.
+async fn render(
+    page: Page,
+    global_error: Option<fn(Error) -> AnyView>,
+    mode: Mode,
+) -> Response<Body> {
     let mut parts = Render::new();
     let root = (page.render)(&mut parts);
-    let (mut out, pending) = parts
-        .finish(ViewFn(move |out: &mut Html| {
-            out.raw("<!DOCTYPE html>");
-            root.render(out);
-        }))
-        .await
-        .into_parts();
+    let (mut out, pending) = document(parts, root).await;
     // A page, layout or component that returned `Err` outside a pending
     // boundary, and that no Error boundary caught, failed the whole page.
-    let (status, pending) = match out.take_failure() {
+    let (status, mut out, pending) = match out.take_failure() {
         // An Error boundary in the Shell that caught a failure shows its
         // error.rs inside the layouts above it, as a 500.
-        None if out.caught_failure() => (StatusCode::INTERNAL_SERVER_ERROR, pending),
-        None => (StatusCode::OK, pending),
-        // Unless it returned NotFound or a Redirect (ADR-0006).
-        Some(error) => match outcome::of(error) {
-            Outcome::Redirect(target) => return responses::redirect_to(&target),
-            Outcome::NotFound => {
-                out = responses::not_found_document();
-                (StatusCode::NOT_FOUND, Pending::default())
-            }
-            Outcome::Failure(error) => {
-                out = failure::server_error(&error, mode);
-                (StatusCode::INTERNAL_SERVER_ERROR, Pending::default())
-            }
+        None if out.caught_failure() => (StatusCode::INTERNAL_SERVER_ERROR, out, pending),
+        None => (StatusCode::OK, out, pending),
+        Some(error) => match uncaught(error, global_error, mode).await {
+            Ok(document) => document,
+            Err(redirect) => return redirect,
         },
     };
     if pending.is_empty() {
@@ -144,6 +136,52 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
             tail: Some(tail),
         }),
     )
+}
+
+/// Renders `root`, a whole document, on `parts`, and waits for its Shell.
+async fn document(parts: Render, root: impl View + Send + 'static) -> (Html, Pending) {
+    parts
+        .finish(ViewFn(move |out: &mut Html| {
+            out.raw("<!DOCTYPE html>");
+            root.render(out);
+        }))
+        .await
+        .into_parts()
+}
+
+/// The document for an `error` no Error boundary caught, and its status, or
+/// the redirect it asked for.
+///
+/// NotFound and a Redirect are the framework's (ADR-0006). A failure goes to
+/// `global_error`, the app's global_error.rs, which replaces the root layout,
+/// so it renders as the whole document. Without one, or if it fails too, the
+/// failure gets the built-in 500.
+async fn uncaught(
+    error: Error,
+    global_error: Option<fn(Error) -> AnyView>,
+    mode: Mode,
+) -> Result<(StatusCode, Html, Pending), Response<Body>> {
+    let outcome = match (outcome::of(error), global_error) {
+        (Outcome::Failure(error), Some(global_error)) => {
+            failure::caught_by_global_error(&error);
+            let (mut out, pending) = document(Render::new(), global_error(error)).await;
+            match out.take_failure() {
+                None => return Ok((StatusCode::INTERNAL_SERVER_ERROR, out, pending)),
+                // Its own failure goes on, as an error.rs's does.
+                Some(error) => outcome::of(error),
+            }
+        }
+        (outcome, _) => outcome,
+    };
+    let (status, out) = match outcome {
+        Outcome::Redirect(target) => return Err(responses::redirect_to(&target)),
+        Outcome::NotFound => (StatusCode::NOT_FOUND, responses::not_found_document()),
+        Outcome::Failure(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            failure::server_error(&error, mode),
+        ),
+    };
+    Ok((status, out, Pending::default()))
 }
 
 /// A streamed document's body: the Shell, each pending boundary's content as
