@@ -117,6 +117,10 @@ impl Middleware {
     /// query, and gains the target's, whose values win for a name both
     /// have. The browser's URL doesn't change.
     ///
+    /// A `Route` is written with the app's `base_path`; a path given as a
+    /// string is used as written, so under `base_path = "/docs"` it starts
+    /// with `/docs` too.
+    ///
     /// A rewrite never leaves the app: a target that isn't a path on this
     /// site, such as `https://example.com`, fails the request with a 500.
     pub fn rewrite(target: impl Into<Target>) -> Self {
@@ -126,7 +130,8 @@ impl Middleware {
     /// Sends the visitor to `target` with a 307, or a 308 with
     /// [`permanent`](Middleware::permanent), as Next's
     /// `NextResponse.redirect()` does: a `Route`, an [`Href`], or any URL,
-    /// such as `https://example.com/login`.
+    /// such as `https://example.com/login`. A `Route` is written with the
+    /// app's `base_path`; a URL given as a string is used as written.
     pub fn redirect(target: impl Into<Target>) -> Self {
         Self::with_action(Action::Redirect {
             target: target.into(),

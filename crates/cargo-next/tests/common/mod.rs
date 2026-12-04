@@ -15,7 +15,7 @@ pub use next_server::dev::{CLIENT_PATH, EVENTS_PATH};
 /// The tag that loads the dev script, which every document `cargo next dev`
 /// serves ends its `body` with.
 pub fn dev_script() -> String {
-    next_server::dev::script_tag()
+    next_server::dev::script_tag("")
 }
 
 /// Generous, because the first run compiles hyper, tokio and the app.

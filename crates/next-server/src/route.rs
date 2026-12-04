@@ -141,22 +141,30 @@ pub fn href(route: &impl Display) -> Href {
 }
 
 /// Writes the encoded path of a page whose URL segments are `segments`, as
-/// the generated `Route`'s `Display` does: `/` and then each segment,
-/// percent-encoded, with `/` between them. With `trailing_slash` on, a path
-/// ends in `/` too, unless its last segment has a `.`, as Next's links do.
+/// the generated `Route`'s `Display` does: `base_path`, then `/` and each
+/// segment, percent-encoded, with `/` between them. The home page is `/`, or
+/// `base_path` itself, as in Next. With `trailing_slash` on, a path ends in
+/// `/` too, unless its last segment has a `.`, as Next's links do.
 pub fn write_path<'a>(
     f: &mut fmt::Formatter<'_>,
     config: &AppConfig,
     segments: impl IntoIterator<Item = &'a str>,
 ) -> fmt::Result {
-    let mut path = String::new();
+    let mut path = String::from(config.base_path);
+    let mut home = true;
     let mut file_like = false;
     for segment in segments {
         path.push('/');
         encode(&mut path, segment, b"");
+        home = false;
         file_like = segment.contains('.');
     }
-    if path.is_empty() || (config.trailing_slash && !file_like) {
+    let slash = if home {
+        config.base_path.is_empty() || config.trailing_slash
+    } else {
+        config.trailing_slash && !file_like
+    };
+    if slash {
         path.push('/');
     }
     f.write_str(&path)
@@ -164,9 +172,22 @@ pub fn write_path<'a>(
 
 /// Splits an encoded request path into its percent-decoded segments, as
 /// the generated `Route::parse` matches them: the inverse of [`write_path`].
-/// With `trailing_slash` off, a path ending in `/` has no page; with it on,
-/// only a path ending in `/` has one, unless its last segment has a `.`.
+/// A path outside `base_path` has no page. With `trailing_slash` off, a path
+/// ending in `/` has no page; with it on, only a path ending in `/` has one,
+/// unless its last segment has a `.`.
 pub fn route_segments(config: &AppConfig, path: &str) -> Option<Vec<String>> {
+    let path = if config.base_path.is_empty() {
+        path
+    } else {
+        // The home page is `base_path` itself, or with `trailing_slash`, the
+        // path with a slash after it.
+        match path.strip_prefix(config.base_path)? {
+            "" => return (!config.trailing_slash).then(Vec::new),
+            "/" => return config.trailing_slash.then(Vec::new),
+            rest if rest.starts_with('/') => rest,
+            _ => return None,
+        }
+    };
     if !config.trailing_slash || path == "/" {
         return segments(path);
     }
@@ -264,6 +285,7 @@ mod tests {
 
     const SLASHED: AppConfig = AppConfig {
         trailing_slash: true,
+        base_path: "",
     };
 
     struct Slashed(&'static [&'static str]);
@@ -309,6 +331,50 @@ mod tests {
         assert_eq!(route_segments(&SLASHED, "//"), None);
         assert_eq!(route_segments(&SLASHED, "/about//"), None);
         assert_eq!(route_segments(&AppConfig::DEFAULT, "/about/"), None);
+    }
+
+    struct Based(AppConfig, &'static [&'static str]);
+
+    impl std::fmt::Display for Based {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write_path(f, &self.0, self.1.iter().copied())
+        }
+    }
+
+    #[test]
+    fn with_a_base_path_paths_are_written_and_parsed_under_it() {
+        for trailing_slash in [false, true] {
+            let config = AppConfig {
+                trailing_slash,
+                base_path: "/docs",
+            };
+            for path in [&[][..], &["about"][..], &["a b", "feed.xml"][..]] {
+                let written = Based(config, path).to_string();
+                assert!(written.starts_with("/docs"), "{written}");
+                let parsed = route_segments(&config, &written);
+                assert_eq!(
+                    parsed.as_deref(),
+                    Some(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+                    "{written}"
+                );
+            }
+            for outside in ["/", "/about", "/docsabout", "/doc", "/x/docs/about"] {
+                assert_eq!(route_segments(&config, outside), None, "{outside}");
+            }
+        }
+        let plain = AppConfig {
+            trailing_slash: false,
+            base_path: "/docs",
+        };
+        assert_eq!(Based(plain, &[]).to_string(), "/docs");
+        assert_eq!(route_segments(&plain, "/docs/"), None);
+        let slashed = AppConfig {
+            trailing_slash: true,
+            base_path: "/docs",
+        };
+        assert_eq!(Based(slashed, &[]).to_string(), "/docs/");
+        assert_eq!(Based(slashed, &["about"]).to_string(), "/docs/about/");
+        assert_eq!(route_segments(&slashed, "/docs"), None);
     }
 
     #[test]

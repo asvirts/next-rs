@@ -309,9 +309,11 @@ fn write_config(config: &next_config::Config, code: &mut String) {
          #[doc(hidden)]\n\
          pub const __NEXT_CONFIG: ::next::server::__private::AppConfig = \
          ::next::server::__private::AppConfig {{\n    \
-         trailing_slash: {},\n\
+         trailing_slash: {},\n    \
+         base_path: {:?},\n\
          }};\n\n",
-        config.trailing_slash
+        config.trailing_slash,
+        config.base_path.as_deref().unwrap_or("")
     )
     .unwrap();
 }

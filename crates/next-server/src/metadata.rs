@@ -37,6 +37,8 @@ pub struct Metadata {
     /// The origin, and optional base path, that `canonical`, the Open Graph
     /// `url` and image paths starting with `/` are made absolute against,
     /// such as `https://acme.com`. Without one, they're written as paths.
+    /// A `Route` is already written with the app's `base_path`, so this
+    /// shouldn't repeat it.
     pub metadata_base: Option<String>,
     /// The `<title>`: plain, a template for the Segments below with a
     /// default, or absolute. See [`Title`].

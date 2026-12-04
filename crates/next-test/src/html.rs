@@ -114,6 +114,16 @@ impl<'a> Selection<'a> {
     pub fn attr(&self, name: &str) -> Option<&'a str> {
         self.elements.first().and_then(|e| e.value().attr(name))
     }
+
+    /// The value of the attribute `name` on every matched element that has
+    /// it, in document order, such as every link's `href` with
+    /// `select("a").attrs("href")`.
+    pub fn attrs(&self, name: &str) -> Vec<&'a str> {
+        self.elements
+            .iter()
+            .filter_map(|e| e.value().attr(name))
+            .collect()
+    }
 }
 
 /// Elements with no content and no end tag.
