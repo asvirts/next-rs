@@ -97,8 +97,8 @@ pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{
     App, AppService, Forbidden, Href, IntoHref, Metadata, Mode, NoRequestContext, NotFound,
-    Platform, Redirect, Unauthorized, env, forbidden, not_found, permanent_redirect, platform,
-    redirect, unauthorized,
+    Platform, Query, QueryError, Redirect, Unauthorized, env, forbidden, not_found,
+    permanent_redirect, platform, redirect, search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;

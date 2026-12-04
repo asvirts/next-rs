@@ -9,7 +9,9 @@ use std::task::{Context, Poll};
 use http::{Request, Response};
 use next_view::{AnyView, Error};
 
+use crate::config::AppConfig;
 use crate::context::{RequestContext, WithContext};
+use crate::request::RequestHead;
 use crate::router::{self, Page};
 use crate::{Body, Platform};
 
@@ -32,6 +34,7 @@ pub struct App {
     find: fn(&str) -> Option<Page>,
     unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
+    config: AppConfig,
 }
 
 impl App {
@@ -43,7 +46,17 @@ impl App {
             find,
             unmatched: None,
             global_error: None,
+            config: AppConfig::DEFAULT,
         }
+    }
+
+    /// This app with the App config values build.rs compiled in from
+    /// `next.toml`. The generated `__next_app()` passes the same values the
+    /// app's `Route` writes its paths with, so the two always agree.
+    #[doc(hidden)]
+    pub fn with_config(mut self, config: AppConfig) -> Self {
+        self.config = config;
+        self
     }
 
     /// This app with its own 404 for URLs no page matches: `unmatched` builds
@@ -88,6 +101,10 @@ impl App {
     pub(crate) fn global_error(&self) -> Option<fn(Error) -> AnyView> {
         self.global_error
     }
+
+    pub(crate) fn config(&self) -> &AppConfig {
+        &self.config
+    }
 }
 
 impl std::fmt::Debug for App {
@@ -118,14 +135,21 @@ impl<B> tower_service::Service<Request<B>> for AppService {
 
     fn call(&mut self, req: Request<B>) -> ResponseFuture {
         let app = self.app.clone();
+        // The body isn't read yet: pages answer only GET and HEAD.
+        let (parts, _) = req.into_parts();
+        let method = parts.method.clone();
+        let uri = parts.uri.clone();
         let ctx = Arc::new(RequestContext {
             platform: self.platform.clone(),
             mode: self.mode,
+            request: Some(RequestHead {
+                method: parts.method,
+                uri: parts.uri,
+                headers: parts.headers,
+            }),
         });
         let platform = self.platform.clone();
         let mode = self.mode;
-        let method = req.method().clone();
-        let uri = req.uri().clone();
         Box::pin(WithContext::new(ctx, async move {
             Ok(router::handle(&app, platform.files(), mode, &method, &uri).await)
         }))

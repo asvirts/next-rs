@@ -94,6 +94,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "next-config",
  "next-server",
  "next-test",
  "notify",
@@ -389,6 +390,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-request"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+ "serde",
+]
+
+[[package]]
 name = "fixture-routing"
 version = "0.0.0"
 dependencies = [
@@ -414,6 +425,15 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "http",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
+name = "fixture-trailing-slash"
+version = "0.0.0"
+dependencies = [
  "next",
  "next-build",
  "next-test",
@@ -772,7 +792,17 @@ dependencies = [
 name = "next-build"
 version = "0.0.1"
 dependencies = [
+ "next-config",
  "tempfile",
+]
+
+[[package]]
+name = "next-config"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -804,6 +834,7 @@ dependencies = [
  "http",
  "http-body",
  "next-view",
+ "serde",
  "tempfile",
  "tower-service",
  "tracing",

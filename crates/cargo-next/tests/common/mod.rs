@@ -365,6 +365,8 @@ impl Drop for Start {
 pub struct Dev {
     child: Child,
     pub port: u16,
+    /// The banner's line that says where it listens.
+    pub local: String,
     /// Every line `cargo next dev` prints to stdout, as it prints it.
     pub stdout: mpsc::Receiver<String>,
 }
@@ -387,7 +389,18 @@ impl Dev {
     /// [`Dev::launch`] with the extra environment variables `env`.
     pub fn launch_with_env(app: &Path, env: &[(&str, &str)]) -> Self {
         let port = free_port();
-        let mut child = cargo_next(app, &["dev", "--port", &port.to_string()])
+        Self::spawn(app, &["--port", &port.to_string()], env, port)
+    }
+
+    /// Starts `cargo next dev <args>` in `app`, which must listen on `port`,
+    /// and returns once it says where.
+    pub fn launch_with_args(app: &Path, args: &[&str], port: u16) -> Self {
+        Self::spawn(app, args, &[], port)
+    }
+
+    fn spawn(app: &Path, args: &[&str], env: &[(&str, &str)], port: u16) -> Self {
+        let mut child = cargo_next(app, &["dev"])
+            .args(args)
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
@@ -403,12 +416,13 @@ impl Dev {
                 }
             }
         });
-        let dev = Dev {
+        let mut dev = Dev {
             child,
             port,
+            local: String::new(),
             stdout: rx,
         };
-        dev.wait_for_line(|l| l.contains("Local:"));
+        dev.local = dev.wait_for_line(|l| l.contains("Local:"));
         dev
     }
 

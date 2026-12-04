@@ -1,0 +1,15 @@
+[package]
+name = "fixture-trailing-slash"
+description = "A fixture app with `trailing_slash = true` in its next.toml, a few pages that link to each other, and `public/` files."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true

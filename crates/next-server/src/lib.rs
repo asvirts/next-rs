@@ -10,6 +10,7 @@
 
 mod body;
 mod capability;
+mod config;
 mod context;
 pub mod dev;
 pub mod env_files;
@@ -19,6 +20,8 @@ pub mod metadata;
 mod outcome;
 mod parts;
 mod public;
+mod query;
+mod request;
 mod responses;
 mod route;
 mod route_files;
@@ -35,6 +38,8 @@ pub use outcome::{
     redirect, unauthorized,
 };
 pub use public::file_in_folder;
+pub use query::{Query, QueryError};
+pub use request::search_params;
 pub use route::{Href, IntoHref, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};
@@ -42,8 +47,9 @@ pub use service::{App, AppService, Mode, ResponseFuture};
 /// What the code `next_build::routes()` generates calls. Not for app code.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::config::AppConfig;
     pub use crate::parts::Parts;
-    pub use crate::route::{href, segments, write_path};
+    pub use crate::route::{href, route_segments, write_path};
     pub use crate::route_files::{
         AsyncErrorFn, ErrorFn, ForbiddenFn, IntoMetadata, LayoutFn, LoadingFn, MetadataFn,
         MetadataFuture, NoMetadata, NotFoundFn, PageFn, SyncErrorFn, UnauthorizedFn, WithParams,

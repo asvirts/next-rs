@@ -7,7 +7,8 @@
 //! restarts it without a rebuild. Open tabs load a small dev
 //! script that listens for reload events on an SSE stream the proxy serves.
 //! The child reads `public/` on every request, so a change there only
-//! reloads the tabs.
+//! reloads the tabs. A change to `next.toml` rebuilds, since build.rs
+//! compiles its values in; `[dev]` only takes effect on a restart.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -36,6 +37,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use next_config::Dev;
 use next_server::dev::{CLIENT_PATH, EVENTS_PATH};
 
 use crate::env::{self, Mode};
@@ -77,23 +79,32 @@ fn client_script() -> String {
     )
 }
 
-pub fn run(port: u16) -> Result<()> {
+/// Runs the dev server on `port`, or on `[dev] port` from next.toml when
+/// it's `None`.
+pub fn run(port: Option<u16>) -> Result<()> {
     let project = Project::discover()?;
+    // A mistake in next.toml fails at once, before anything compiles. Once
+    // `dev` is up, a later one shows in the overlay as a build error does.
+    let dev = next_config::load(&project.dir)?.dev;
+    let port = port.unwrap_or(dev.port);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(project, port))
+    runtime.block_on(serve(project, dev, port))
 }
 
 /// Listens on `port` first, so the browser can connect at once, then builds
 /// and starts the server behind the proxy. Requests wait for the first
 /// build, and a failure shows in the overlay as any later one does, so `dev`
 /// stays up until it's stopped.
-async fn serve(project: Project, port: u16) -> Result<()> {
+async fn serve(project: Project, dev: Dev, port: u16) -> Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(addr).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => {
-            anyhow!("port {port} is already in use; pass another with --port")
+            anyhow!(
+                "port {port} is already in use; pass another with --port, or set `[dev] port` \
+                 in next.toml"
+            )
         }
         _ => anyhow!("couldn't listen on {addr}: {e}"),
     })?;
@@ -111,6 +122,8 @@ async fn serve(project: Project, port: u16) -> Result<()> {
     };
     let supervisor = Supervisor {
         project,
+        dev: dev.clone(),
+        seen_dev: dev,
         exe: None,
         server: None,
         changes,
@@ -151,9 +164,9 @@ enum Change {
     Sources,
 }
 
-/// Watches the files the Server build reads (the app's sources, its build.rs
-/// and its Cargo.toml), its development `.env` files and its `public/`
-/// folder, and sends each change.
+/// Watches the files the Server build reads (the app's sources, its build.rs,
+/// its Cargo.toml and, when it has one, its `next.toml`), its development
+/// `.env` files and its `public/` folder, and sends each change.
 fn watch_sources(
     project: &Project,
     changes: mpsc::UnboundedSender<Change>,
@@ -161,7 +174,13 @@ fn watch_sources(
     let dir = &project.dir;
     let public = dir.join("public");
     let source_dirs = [dir.join("src"), dir.join("app")];
-    let files = [dir.join("Cargo.toml"), dir.join("build.rs")];
+    let mut files = vec![dir.join("Cargo.toml"), dir.join("build.rs")];
+    // A `next.toml` created after this starts isn't read until the next
+    // `cargo next dev`: build.rs only reruns for the files it read.
+    let config = dir.join(next_config::FILE_NAME);
+    if config.is_file() {
+        files.push(config);
+    }
     let env_files: Vec<PathBuf> = Mode::Development
         .env_files()
         .iter()
@@ -379,6 +398,11 @@ fn tee(
 /// app's files change.
 struct Supervisor {
     project: Project,
+    /// The `[dev]` options this `cargo next dev` started with.
+    dev: Dev,
+    /// The `[dev]` options next.toml held at the last build, so that a
+    /// change to them is reported once.
+    seen_dev: Dev,
     /// The server binary of the latest build; `None` when that build failed.
     exe: Option<PathBuf>,
     server: Option<Server>,
@@ -433,6 +457,14 @@ impl Supervisor {
         self.state.send_replace(State::Building);
         let exe = loop {
             self.settle(Change::Sources).await?;
+            if let Err(e) = self.check_config() {
+                self.exe = None;
+                if let Some(old) = self.server.take() {
+                    old.stop().await;
+                }
+                self.fail(e);
+                return Ok(false);
+            }
             println!("  ○ Compiling...");
             let entry = self.project.write_entry(Entry::HyperDev)?;
             let mut build = self.project.spawn_build(Entry::HyperDev, &entry)?;
@@ -474,6 +506,23 @@ impl Supervisor {
 
         self.exe = Some(exe.clone());
         Ok(self.swap_server(&exe).await)
+    }
+
+    /// Reads next.toml again before a build, so a mistake in it shows
+    /// without waiting for build.rs, and says when `[dev]` changed, since
+    /// its options only take effect on a restart.
+    fn check_config(&mut self) -> Result<()> {
+        let dev = next_config::load(&self.project.dir)?.dev;
+        if dev != self.seen_dev {
+            if dev != self.dev {
+                println!(
+                    "  ⚠ [dev] in next.toml changed; restart `cargo next dev` for it to take \
+                     effect"
+                );
+            }
+            self.seen_dev = dev;
+        }
+        Ok(())
     }
 
     /// Restarts the server without a build, so it reads the `.env` files

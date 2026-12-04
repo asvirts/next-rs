@@ -67,12 +67,19 @@ async fn respond(
     method: &Method,
     uri: &Uri,
 ) -> Response<Body> {
-    if let Some(location) = without_trailing_slash(uri) {
+    let trailing_slash = app.config().trailing_slash;
+    if let Some(location) = trailing_slash_redirect(uri, trailing_slash) {
         return responses::permanent_redirect(&location);
     }
-    // Files answer only GET and HEAD; other methods go on to the pages.
+    // Files answer only GET and HEAD; other methods go on to the pages. With
+    // `trailing_slash`, a file without a `.` in its name is asked for with a
+    // slash after it.
+    let file = match uri.path().strip_suffix('/') {
+        Some(file) if trailing_slash && !file.is_empty() => file,
+        _ => uri.path(),
+    };
     if (method == Method::GET || method == Method::HEAD)
-        && let Some(res) = public::serve(files, uri.path()).await
+        && let Some(res) = public::serve(files, file).await
     {
         return res;
     }
@@ -325,21 +332,79 @@ fn body_chunk(noindex: bool, document: Html) -> String {
     stream::body_chunk(noindex, body)
 }
 
-/// Where a path that ends in `/` redirects to: the same path and query
-/// without the trailing slashes. `None` for `/` and for paths without one.
-fn without_trailing_slash(uri: &Uri) -> Option<String> {
+/// Where the trailing-slash redirect sends a request, keeping its query, as
+/// Next's does. With `trailing_slash` off, a path that ends in `/` goes to
+/// the path without it. With it on, a path that doesn't end in `/` goes to
+/// the path with one, unless its last segment has a `.`, which names a
+/// file, so a file's path with a `/` goes to the path without it. Paths
+/// under `/.well-known/` are left alone then, as Next leaves them. `None`
+/// for `/` and for paths already in shape.
+fn trailing_slash_redirect(uri: &Uri, trailing_slash: bool) -> Option<String> {
     let path = uri.path();
-    if path == "/" || !path.ends_with('/') {
+    if path == "/" {
         return None;
     }
+    let slashed = path.ends_with('/');
+    let trimmed = path.trim_end_matches('/');
+    let target = if !trailing_slash {
+        slashed.then_some(trimmed)?.to_owned()
+    } else if path == "/.well-known" || path.starts_with("/.well-known/") {
+        return None;
+    } else if trimmed
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'))
+    {
+        slashed.then_some(trimmed)?.to_owned()
+    } else {
+        (!slashed).then(|| format!("{path}/"))?
+    };
     // Collapse leading slashes (and backslashes, which browsers read as
     // slashes) so `//evil.example/` can't become a protocol-relative
     // redirect to another host.
-    let trimmed = path.trim_end_matches('/').trim_start_matches(['/', '\\']);
-    let mut location = format!("/{trimmed}");
+    let mut location = format!("/{}", target.trim_start_matches(['/', '\\']));
     if let Some(query) = uri.query() {
         location.push('?');
         location.push_str(query);
     }
     Some(location)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trailing_slash_redirect;
+
+    fn redirect(path: &str, trailing_slash: bool) -> Option<String> {
+        trailing_slash_redirect(&path.parse().unwrap(), trailing_slash)
+    }
+
+    #[test]
+    fn without_trailing_slash_a_slash_is_removed() {
+        assert_eq!(redirect("/about/", false).as_deref(), Some("/about"));
+        assert_eq!(redirect("/a/b//?q=1", false).as_deref(), Some("/a/b?q=1"));
+        assert_eq!(
+            redirect("//evil.example/", false).as_deref(),
+            Some("/evil.example")
+        );
+        assert_eq!(
+            redirect("/.well-known/x/", false).as_deref(),
+            Some("/.well-known/x")
+        );
+        assert_eq!(redirect("/about", false), None);
+        assert_eq!(redirect("/", false), None);
+    }
+
+    #[test]
+    fn with_trailing_slash_a_slash_is_added_except_to_files() {
+        assert_eq!(redirect("/about", true).as_deref(), Some("/about/"));
+        assert_eq!(redirect("/a/b?q=1", true).as_deref(), Some("/a/b/?q=1"));
+        assert_eq!(redirect("//evil", true).as_deref(), Some("/evil/"));
+        assert_eq!(redirect("/about/", true), None);
+        assert_eq!(redirect("/", true), None);
+        assert_eq!(redirect("/file.txt", true), None);
+        assert_eq!(redirect("/file.txt/", true).as_deref(), Some("/file.txt"));
+        assert_eq!(redirect("/.well-known/x", true), None);
+        assert_eq!(redirect("/.well-known/x/", true), None);
+        assert_eq!(redirect("/.well-known", true), None);
+    }
 }
