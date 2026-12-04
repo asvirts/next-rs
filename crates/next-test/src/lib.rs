@@ -12,11 +12,19 @@
 //!     assert_eq!(res.html().select("h1").text(), "Hello from next.rs");
 //! }
 //! ```
+//!
+//! [`render`] renders one component, or any view, on its own:
+//!
+//! ```ignore
+//! let doc = next_test::render(rsx! { Card { title: "x" } }).await;
+//! assert_eq!(doc.select("h2").text(), "x");
+//! ```
 
 #![warn(missing_docs)]
 
 mod html;
 mod platform;
+mod render;
 
 use std::any::Any;
 use std::fmt;
@@ -40,6 +48,7 @@ pub use next_macros::test;
 /// instead: `next_test::app!(TestApp::builder().clock(my_clock))`.
 pub use next_macros::test_app as app;
 pub use platform::{FolderFiles, TestClock, TestEnv, test_platform};
+pub use render::render;
 
 /// An app running on a Test Platform. Requests go straight through its
 /// Service.
