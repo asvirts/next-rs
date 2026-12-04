@@ -65,6 +65,10 @@ struct Dependency {
     path: Option<PathBuf>,
 }
 
+/// The files and folders beside `app/` that the app's build.rs reads only
+/// when they exist. See [`Project::notice_new_inputs`].
+const OPTIONAL_INPUTS: [&str; 2] = ["public", next_config::FILE_NAME];
+
 /// The kind of entry crate to generate.
 #[derive(Clone, Copy)]
 pub enum Entry {
@@ -260,6 +264,42 @@ impl Project {
             }
         }
         Ok(false)
+    }
+
+    /// Makes the next build rerun the app's build.rs if `public/` or
+    /// `next.toml` appeared or went away since `cargo next` last built it.
+    ///
+    /// build.rs only watches the ones that exist, since cargo reruns a build
+    /// script on every build while a path it watches is missing. So a new
+    /// one would go unread until `app/` changed: this dates `app/`, which
+    /// build.rs watches, from now. It does so once per change, so plain
+    /// `cargo build` and `cargo test` rerun build.rs once too, and never
+    /// again until the next one.
+    pub fn notice_new_inputs(&self) -> Result<()> {
+        let present: String = OPTIONAL_INPUTS
+            .iter()
+            .filter(|name| self.dir.join(name).exists())
+            .map(|name| format!("{name}\n"))
+            .collect();
+        let record = self.target_dir.join("next").join(&self.id).join("inputs");
+        let seen = std::fs::read_to_string(&record).ok();
+        if seen.as_deref() == Some(present.as_str()) {
+            return Ok(());
+        }
+        // Without a record, a build.rs that ran before `cargo next` first
+        // did may not have seen them. Without either, there's nothing to see.
+        if seen.is_some() || !present.is_empty() {
+            let app = self.dir.join("app");
+            match touch_dir(&app) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("couldn't date {}", app.display()));
+                }
+                _ => {}
+            }
+        }
+        std::fs::create_dir_all(record.parent().expect("the record is in a folder"))?;
+        std::fs::write(&record, present)
+            .with_context(|| format!("couldn't write {}", record.display()))
     }
 
     /// Writes the entry crate for `entry` under `target/next/<app id>/` and
@@ -469,6 +509,22 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Sets the folder `dir`'s modification time to now.
+fn touch_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_BACKUP_SEMANTICS, without which Windows opens no folder.
+        std::fs::File::options()
+            .write(true)
+            .custom_flags(0x0200_0000)
+            .open(dir)?
+    };
+    #[cfg(not(windows))]
+    let folder = std::fs::File::open(dir)?;
+    folder.set_modified(SystemTime::now())
 }
 
 fn toml_str(s: &str) -> String {

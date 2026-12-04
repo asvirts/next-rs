@@ -207,3 +207,92 @@ fn an_adapter_that_arrives_later_fails_build_and_adapter_overrides_it() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_next_toml_created_while_dev_runs_takes_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "new_config");
+    std::fs::remove_file(app.join("next.toml")).unwrap();
+    add_about_page(&app);
+    let dev = Dev::start(&app);
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+    write_config(&app, "trailing_slash = true\n");
+    dev.wait_for_line(|l| l.contains("Compiled in"));
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 308"), "{head}");
+    assert_eq!(header(&head, "location"), Some("/about/"));
+
+    // It's watched from now on.
+    write_config(&app, "trailing_slash = false\n");
+    dev.wait_for_line(|l| l.contains("Compiled in"));
+    let (head, _) = get(dev.port, "/about");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+/// Runs plain `cargo build` in `app` and returns whether it ran the app's
+/// build.rs.
+fn cargo_build_reran_build_rs(app: &Path) -> bool {
+    let out = cargo(app, &["build", "--verbose"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the build failed:\n{stderr}");
+    // The line that runs the compiled script, whose name depends on cargo's
+    // version; not the one that compiles it.
+    stderr.lines().any(|l| {
+        l.trim_start().starts_with("Running")
+            && (l.ends_with("build-script-build`") || l.ends_with("build_script_build`"))
+    })
+}
+
+#[test]
+fn plain_cargo_build_reruns_build_rs_only_when_something_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "rerun");
+    let _hyper_output = HyperOutputLock::acquire();
+
+    // With no `public/`, and with one.
+    cargo_build_reran_build_rs(&app);
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+    std::fs::create_dir(app.join("public")).unwrap();
+    std::fs::write(app.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    // Under plain cargo, a `public/` created later is picked up at the next
+    // change to `app/`.
+    write_page(
+        &app,
+        "app/page.rs",
+        &std::fs::read_to_string(app.join("app/page.rs")).unwrap(),
+    );
+    assert!(cargo_build_reran_build_rs(&app));
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+
+    // `cargo next` noticing a new file makes the next plain build rerun it
+    // once, and no more: they don't keep rerunning each other's.
+    std::fs::remove_file(app.join("next.toml")).unwrap();
+    assert!(cargo_build_reran_build_rs(&app));
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    write_config(&app, "trailing_slash = true\n");
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(cargo_build_reran_build_rs(&app));
+    assert!(!cargo_build_reran_build_rs(&app), "a second build reran it");
+    let out = cargo_next(&app, &["build"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !cargo_build_reran_build_rs(&app),
+        "cargo next build made it rerun"
+    );
+}

@@ -37,6 +37,7 @@ pub fn build(project: &Project) -> Result<()> {
     // Sources saved while the build runs must leave the output stale, so the
     // output is dated from when the build started.
     let started = SystemTime::now();
+    project.notice_new_inputs()?;
     let entry = project.write_entry(Entry::HyperProd)?;
     let exe = compile(project, &entry)?;
 
