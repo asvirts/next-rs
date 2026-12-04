@@ -22,3 +22,9 @@ We chose build.rs because it's the only place that works with plain cargo, `carg
 ## Amendment (2026-12-03)
 
 The generated file is `$OUT_DIR/next_routes.rs`, not `$OUT_DIR/routes.rs`: the `next_` prefix marks the file as next.rs's, so an app whose build.rs writes its own files to `OUT_DIR` can't collide with it. `next::app!()` includes it by that name. Nothing else in this decision changes.
+
+## Amendment (2026-12-04)
+
+build.rs may read the contents of specific files, with `syn`, for static items the build has to know. The first is `middleware.rs` beside `app/`: its optional `pub const MATCHER` must be a list of string literals, which build.rs reads so that it can check each pattern against the scanned routes, with a did-you-mean, and so that the matcher is static, as ADR-0016 requires for the Adapters. The second will be server actions in milestone 6, whose `#[server]` fns build.rs finds in files under `app/` ([#13](https://github.com/asvirts/next-rs/issues/13)).
+
+A scan reads only the items it is looking for. Anything it can't read as a literal fails the build rather than being guessed at, and everything else in the file is left to rustc, so a file that doesn't parse is reported by the compiler, not by build.rs. Route files' exports are still found without parsing, by the glob shadowing above, and folder and file names are still all build.rs reads under `app/` until server actions arrive.
