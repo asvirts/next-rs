@@ -18,12 +18,14 @@
 //! layout and the page run at once; a layout's `Children` is a hole that the
 //! part below it fills.
 //!
-//! An Error boundary renders as a slot around its content. Once the content
-//! has finished, outside Suspense content, the first failure in it in
-//! document order is handed to the boundary's handler, and what the handler
-//! renders replaces the content. That happens before the markup around it is
-//! stitched: in the Shell for a boundary outside Suspense content, and in a
-//! pending boundary's content before it's sent.
+//! An Error boundary, and a not-found boundary, renders as a catch slot
+//! around its content. Once the content has finished, outside Suspense
+//! content, the first failure in it in document order is handed to the
+//! boundary's handler, and what the handler renders replaces the content.
+//! That happens before the markup around it is stitched: in the Shell for a
+//! boundary outside Suspense content, and in a pending boundary's content
+//! before it's sent. A handler that doesn't handle the failure gives it back,
+//! and it goes on to the next boundary up.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -62,7 +64,7 @@ pub(crate) enum Slot {
     Hole(Hole),
     /// A Suspense boundary.
     Boundary(Boundary),
-    /// An Error boundary.
+    /// An Error boundary or a not-found boundary.
     Catch(Catch),
 }
 
@@ -73,14 +75,16 @@ pub(crate) struct Boundary {
     content: Hole,
 }
 
-/// What an Error boundary's handler does with the failure it's given: the
+/// What a catch boundary's handler does with the failure it's given: the
 /// view that replaces the boundary's content, or the failure back if the
 /// boundary doesn't handle it, so that it goes on to the next boundary up.
 pub type Handler = Box<dyn FnOnce(Error) -> Result<AnyView, Error> + Send>;
 
-/// An Error boundary: content that its handler's view replaces if anything
-/// in it fails.
+/// An Error boundary or a not-found boundary: content that its handler's
+/// view replaces if anything in it fails with what the handler handles.
 pub(crate) struct Catch {
+    /// The status a Shell showing the handler's view answers.
+    status: u16,
     state: CatchState,
 }
 
@@ -160,7 +164,7 @@ impl Catch {
         match self.state {
             CatchState::Content(html, _) => html.stitch_into(out, pending),
             CatchState::Caught(html) => {
-                out.caught = true;
+                out.caught.get_or_insert(self.status);
                 html.stitch_into(out, pending);
             }
             CatchState::Passed(error) => out.fail(error),
@@ -273,11 +277,12 @@ impl Html {
         ));
     }
 
-    /// Leaves an Error boundary here, around `content`.
-    pub(crate) fn place_catch(&mut self, content: Html, handler: Handler) {
+    /// Leaves a catch boundary here, around `content`.
+    pub(crate) fn place_catch(&mut self, status: u16, content: Html, handler: Handler) {
         self.holes.push((
             self.buf.len(),
             Slot::Catch(Catch {
+                status,
                 state: CatchState::Content(content, handler),
             }),
         ));
@@ -300,7 +305,7 @@ impl Html {
         {
             self.failure = Some((holes + before, error));
         }
-        self.caught |= other.caught;
+        self.caught = self.caught.or(other.caught);
         self.holes
             .extend(other.holes.into_iter().map(|(at, slot)| (base + at, slot)));
     }
@@ -420,7 +425,7 @@ impl Html {
                 .filter(|p| range.contains(p))
                 .map(|p| (p as isize + base) as usize)
         };
-        out.caught |= self.caught;
+        out.caught = out.caught.or(self.caught);
         // Later markup is later in the document, so its points win.
         if let Some(p) = moved(self.head_end) {
             out.head_end = Some(p);
@@ -478,21 +483,26 @@ pub fn suspense(fallback: AnyView, children: Children) -> impl View {
     })
 }
 
-/// An Error boundary around `children`: if anything in them fails, the first
-/// failure in document order goes to `handler`, and the view it returns
-/// replaces them. A failure the handler gives back, or one its view fails
-/// with, goes on to the boundary around this one.
+/// A catch boundary around `children`, which an Error boundary and a
+/// not-found boundary are: if anything in them fails, the first failure in
+/// document order goes to `handler`, and the view it returns replaces them.
+/// A failure the handler gives back, or one its view fails with, goes on to
+/// the boundary around this one.
 ///
 /// It catches a failure once the children have finished, outside the
 /// Suspense boundaries in them that are still loading: before the Shell is
 /// sent if it's in the Shell, and before its Suspense boundary's content is
 /// sent if it's in that content. Failures in content that finishes later
 /// aren't caught here.
-pub fn error_boundary(handler: Handler, children: Children) -> impl View {
+///
+/// When it catches one, the markup it's in records `status`
+/// ([`Html::caught_status`]): what a Shell showing the handler's view
+/// answers.
+pub fn catch_boundary(status: u16, handler: Handler, children: Children) -> impl View {
     ViewFn(move |out: &mut Html| {
         let mut content = Html::new();
         children.render(&mut content);
-        out.place_catch(content, handler);
+        out.place_catch(status, content, handler);
     })
 }
 

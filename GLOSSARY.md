@@ -89,7 +89,7 @@ The app's one function that sees each request before it is routed, for the paths
 _Avoid_: Proxy, interceptor, filter
 
 **NotFound**:
-The outcome a page, layout or component returns, as `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The framework answers with the not-found page and a 404, as it answers a URL no page matches, and logs nothing.
+The outcome a page, layout or component returns, as `Err(NotFound.into())` or through `?`, when what was asked for doesn't exist. The nearest Not-found boundary renders its not-found page with a 404, or the framework's built-in 404 when none applies, as for a URL no page matches, and nothing is logged.
 _Avoid_: 404 error, missing page
 
 **Redirect**:
@@ -113,6 +113,10 @@ _Avoid_: Hole, dynamic hole, postponed boundary
 **Error boundary**:
 The region a segment's `error.rs` replaces when anything inside it fails: the segment's page and everything below it, but not the segment's own layout, whose failures go to the Error boundary above. Its error page renders inside the layouts above it. The one in the root segment is the root Error boundary. A failure no Error boundary catches, including the root layout's own, goes to `app/global_error.rs`, which replaces the root layout and renders the whole document.
 _Avoid_: Catch block, error page
+
+**Not-found boundary**:
+The region a segment's `not_found.rs` replaces when anything inside it returns NotFound: the segment's page and everything below it, but not the segment's own layout, whose NotFound goes to the Not-found boundary above. It sits inside the segment's loading boundary, and its not-found page renders inside the layouts above it, marked `noindex`. A URL no page matches renders `app/not_found.rs` inside `app/layout.rs` when both exist.
+_Avoid_: 404 page, not-found handler
 
 **Soft navigation**:
 Moving to another page of the app without a full page load: only the parts of the page below the layouts the two pages share are replaced, and islands in those layouts keep their state.

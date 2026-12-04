@@ -1,6 +1,6 @@
 [package]
 name = "fixture-routing"
-description = "A fixture app: nested static pages and layouts, Route groups with their own root layouts, and `_private` helpers."
+description = "A fixture app: nested static pages and layouts, Route groups with their own root layouts (one with a `not_found.rs`), and `_private` helpers."
 version = "0.0.0"
 edition.workspace = true
 publish = false

@@ -136,7 +136,7 @@ mod tests {
             "layout.rs",
             "@modal/page.rs",
             "(.)photo/page.rs",
-            "blog/not_found.rs",
+            "blog/template.rs",
         ]);
         std::fs::write(dir.path().join("middleware.rs"), "").unwrap();
         let err = generate(&dir.path().join("app")).unwrap_err();
@@ -144,7 +144,7 @@ mod tests {
         assert!(err.contains("parallel routes"), "{err}");
         assert!(err.contains("intercepting routes"), "{err}");
         assert!(
-            err.contains("`not_found.rs` (not-found boundaries) is not supported yet"),
+            err.contains("`template.rs` (templates) is not supported yet"),
             "{err}"
         );
         assert!(
@@ -191,6 +191,29 @@ mod tests {
 
         // In the Segment of the root layout, it renders inside that layout.
         let dir = app(&["layout.rs", "error.rs", "blog/error.rs", "blog/page.rs"]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
+    fn a_not_found_page_with_no_root_layout_at_or_above_it_is_an_error() {
+        let dir = app(&["(site)/layout.rs", "(site)/page.rs", "not_found.rs"]);
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert!(err.contains("missing root layout"), "{err}");
+        assert!(err.contains("not_found.rs"), "{err}");
+        assert!(err.contains("every not-found page needs"), "{err}");
+
+        // In the Segment of the root layout, or in its Route group, it
+        // renders inside that layout.
+        let dir = app(&[
+            "layout.rs",
+            "not_found.rs",
+            "blog/not_found.rs",
+            "blog/page.rs",
+        ]);
+        let err = generate(&dir.path().join("app"));
+        assert!(err.is_ok(), "{err:?}");
+        let dir = app(&["(site)/layout.rs", "(site)/not_found.rs", "(site)/page.rs"]);
         let err = generate(&dir.path().join("app"));
         assert!(err.is_ok(), "{err:?}");
     }

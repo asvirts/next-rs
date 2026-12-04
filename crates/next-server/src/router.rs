@@ -1,5 +1,6 @@
 //! The request pipeline: the trailing-slash redirect, `public/` files, page
-//! routing, the methods a page answers, and the built-in 404 and 500.
+//! routing, the methods a page answers, the app's 404 for unmatched URLs,
+//! and the built-in 404 and 500.
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -21,7 +22,7 @@ pub struct Page {
 
 impl Page {
     /// A page that `render` starts on a [`Render`]: the page first, then
-    /// each Segment's loading boundary and layout from the innermost out,
+    /// each Segment's boundaries and layout from the innermost out,
     /// each given the `Children` the one before returned. It returns the root
     /// layout's. Every part runs concurrently from the moment it starts.
     pub fn new(render: impl FnOnce(&mut Render) -> Children + Send + 'static) -> Self {
@@ -38,9 +39,10 @@ impl std::fmt::Debug for Page {
 }
 
 /// Answers one request, in Next's order: the trailing-slash 308, then the
-/// `public/` files (Next's filesystem step), then the pages, then the
-/// built-in 404. Middleware slots in before the files later. A HEAD gets the
-/// response a GET would, without the body.
+/// `public/` files (Next's filesystem step), then the pages, then the app's
+/// 404 (the root not_found.rs inside the root layout) or the built-in one.
+/// Middleware slots in before the files later. A HEAD gets the response a GET
+/// would, without the body.
 pub(crate) async fn handle(
     app: &App,
     files: &dyn Files,
@@ -72,7 +74,11 @@ async fn respond(
         return res;
     }
     let Some(page) = app.find(uri.path()) else {
-        return responses::not_found();
+        // Whatever the method, as in Next: there's no page to answer it.
+        return match app.unmatched() {
+            Some(page) => render(page, app.global_error(), mode).await,
+            None => responses::not_found(),
+        };
     };
     // Server actions will claim POST to the page's URL later (ADR-0007).
     if method != Method::GET && method != Method::HEAD {
@@ -85,9 +91,11 @@ async fn respond(
 /// this one future, with no spawning, and the document comes out in order.
 ///
 /// The response is committed once the Shell is ready: everything outside the
-/// Suspense boundaries whose content hasn't finished, with each Error
-/// boundary in it that caught a failure showing its error.rs, which makes it
-/// a 500. A failure no Error boundary caught replaces the whole document with
+/// Suspense boundaries whose content hasn't finished, with each boundary in
+/// it that caught something showing its Route file: an Error boundary's
+/// error.rs makes it a 500, a not-found boundary's not_found.rs a 404 marked
+/// `noindex`. NotFound no not-found boundary caught gets the built-in 404. A
+/// failure no Error boundary caught replaces the whole document with
 /// `global_error`, the app's global_error.rs, or the built-in 500. If no
 /// boundary is pending, the whole document is one chunk. Otherwise the Shell
 /// goes first, with those boundaries' fallbacks, and the body renders the
@@ -101,12 +109,20 @@ async fn render(
     let root = (page.render)(&mut parts);
     let (mut out, pending) = document(parts, root).await;
     // A page, layout or component that returned `Err` outside a pending
-    // boundary, and that no Error boundary caught, failed the whole page.
+    // boundary, and that no boundary caught, failed the whole page.
     let (status, mut out, pending) = match out.take_failure() {
-        // An Error boundary in the Shell that caught a failure shows its
-        // error.rs inside the layouts above it, as a 500.
-        None if out.caught_failure() => (StatusCode::INTERNAL_SERVER_ERROR, out, pending),
-        None => (StatusCode::OK, out, pending),
+        // A boundary in the Shell that caught something shows its Route file
+        // inside the layouts above it, with that boundary's status.
+        None => match out.caught_status() {
+            Some(status) => {
+                let status = StatusCode::from_u16(status).expect("boundaries have valid statuses");
+                if responses::is_outcome_page(status) {
+                    out.insert_at_head_end(responses::NOINDEX);
+                }
+                (status, out, pending)
+            }
+            None => (StatusCode::OK, out, pending),
+        },
         Some(error) => match uncaught(error, global_error, mode).await {
             Ok(document) => document,
             Err(redirect) => return redirect,
