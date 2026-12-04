@@ -54,7 +54,7 @@ pub use outcome::{
 };
 pub use public::file_in_folder;
 pub use query::{Query, QueryError};
-pub use request::{connection, cookies, headers, search_params};
+pub use request::{connection, cookies, headers, request_ext, search_params};
 pub use response::{IntoResponse, Json};
 pub use route::{Href, IntoHref, IntoPath};
 pub use router::{Matched, Page};

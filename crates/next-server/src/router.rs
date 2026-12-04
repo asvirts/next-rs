@@ -110,7 +110,9 @@ async fn respond(
 
 /// Runs the app's middleware, `call`, on the request, then does what it
 /// decided: routes the request on, as it is or rewritten to another URL,
-/// redirects it, or sends the response it made.
+/// redirects it, or sends the response it made. A request it routes on
+/// carries the request headers, cookies and typed values it passed on, and
+/// the response, or its redirect, the response headers and cookies.
 ///
 /// An error it returns is the URL's, as though its page had returned it:
 /// NotFound, Forbidden and Unauthorized render the page's boundary page for
@@ -140,28 +142,44 @@ async fn run_middleware(
             return route(app, mode, method, req, matched, Some(instead)).await;
         }
     };
-    match decided.into_action() {
-        Action::Next => route(app, mode, method, req, matched, None).await,
-        Action::Respond(res) => res,
-        Action::Redirect { target, permanent } => match middleware::redirect(&target, permanent) {
-            Ok(res) => res,
-            Err(error) => middleware_failed(error, app.global_error(), mode).await,
-        },
-        Action::Rewrite(target) => {
-            let uri = match middleware::rewritten(req.uri(), &target) {
-                Ok(uri) => uri,
-                Err(error) => return middleware_failed(error, app.global_error(), mode).await,
+    let (action, downstream) = match decided.into_parts() {
+        Ok(parts) => parts,
+        Err(error) => return middleware_failed(error, app.global_error(), mode).await,
+    };
+    let (uri, matched) = match action {
+        Action::Respond(res) => return res,
+        Action::Redirect { target, permanent } => {
+            return match middleware::redirect(&target, permanent) {
+                Ok(mut res) => {
+                    downstream.finish(&mut res);
+                    res
+                }
+                Err(error) => middleware_failed(error, app.global_error(), mode).await,
             };
+        }
+        Action::Next => (None, matched),
+        Action::Rewrite(target) => match middleware::rewritten(req.uri(), &target) {
             // The request goes on as though it had been sent to `uri`, but
             // keeps its kind, and the browser's URL stays as it was.
-            let matched = app.find(uri.path());
-            let head = (*req).clone().with_uri(uri);
-            let req = req.with_head(head.clone());
-            let ctx = context::current().expect("middleware runs inside a request");
-            let ctx = Arc::new(ctx.rewritten(head));
-            WithContext::new(ctx, route(app, mode, method, req, matched, None)).await
-        }
+            Ok(uri) => {
+                let matched = app.find(uri.path());
+                (Some(uri), matched)
+            }
+            Err(error) => return middleware_failed(error, app.global_error(), mode).await,
+        },
+    };
+    // The page or route handler sees the request as middleware passed it on,
+    // in `req` and in the Request reads.
+    let mut head = downstream.head((*req).clone());
+    if let Some(uri) = uri {
+        head = head.with_uri(uri);
     }
+    let req = req.with_head(head.clone());
+    let ctx = context::current().expect("middleware runs inside a request");
+    let ctx = Arc::new(ctx.with_head(head));
+    let mut res = WithContext::new(ctx, route(app, mode, method, req, matched, None)).await;
+    downstream.finish(&mut res);
+    res
 }
 
 /// Routes the request to `matched`, the page or route handler its URL

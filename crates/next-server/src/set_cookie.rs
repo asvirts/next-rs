@@ -92,6 +92,11 @@ impl CookieChanges {
         Ok(change)
     }
 
+    /// Whether no cookie has been set or deleted.
+    pub fn is_empty(&self) -> bool {
+        self.state().changes.is_empty()
+    }
+
     /// The cookies `sent`, as they are once this request's changes apply.
     pub fn apply(&self, sent: &[Cookie<'static>]) -> Vec<Cookie<'static>> {
         let mut cookies = sent.to_vec();

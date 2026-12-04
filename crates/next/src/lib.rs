@@ -72,9 +72,10 @@
 //! Any page, layout, component or `metadata` export can read the request
 //! it is answering, without being handed it: [`search_params()`] gives the
 //! URL's decoded query, [`cookies()`] the cookies, [`headers()`] the headers,
-//! read-only, and [`connection()`] reads nothing but says the code renders
-//! for each request. Each is async and returns `Err(NoRequestContext)`
-//! outside a request.
+//! read-only, [`request_ext()`] a typed value middleware handed on, and
+//! [`connection()`] reads nothing but says the code renders for each
+//! request. Each is async and returns `Err(NoRequestContext)` outside a
+//! request.
 //!
 //! A `route.rs` in any Segment answers raw HTTP instead of rendering a page,
 //! as Next's `route.ts` does. It exports lowercase methods, each optional:
@@ -139,14 +140,27 @@
 //! }
 //! ```
 //!
+//! `Middleware::next()` and `Middleware::rewrite(..)` pass things on to the
+//! page or route handler that answers:
+//! [`.request_header(..)`](Middleware::request_header) sets a header that
+//! [`headers()`] and `req.headers()` see, [`.cookie(..)`](Middleware::cookie)
+//! sets a cookie that [`cookies()`] sees and the response sends,
+//! [`.response_header(..)`](Middleware::response_header) adds a header to the
+//! response, a streamed document's included, and [`.with(..)`](Middleware::with)
+//! hands on a typed value, such as the signed-in user, which
+//! `next::request_ext::<User>().await?` reads. A `Middleware::redirect(..)`
+//! takes response headers and cookies too.
+//!
 //! NotFound, Forbidden or Unauthorized from middleware renders the URL's
 //! not-found, forbidden or unauthorized page with its status, a Redirect
 //! redirects, and any other error is a 500 through global_error.rs. It runs
 //! inside the request, so [`env`] and the request reads work, and
 //! [`RequestHead::kind`] says what the request is for. A test calls
 //! `middleware` directly and asks what it decided with
-//! [`Middleware::outcome`], [`Middleware::redirect_target`] and
-//! [`Middleware::rewrite_target`].
+//! [`Middleware::outcome`], [`Middleware::redirect_target`],
+//! [`Middleware::rewrite_target`], [`Middleware::request_headers`],
+//! [`Middleware::response_headers`], [`Middleware::cookies`] and
+//! [`Middleware::extension`].
 //!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
@@ -184,7 +198,7 @@ pub use next_server::{
     App, AppService, Body, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, IntoResponse, Json,
     Metadata, Middleware, Mode, NoRequestContext, NotFound, Platform, Query, QueryError, Redirect,
     Request, RequestHead, RequestKind, Unauthorized, connection, cookies, env, forbidden, headers,
-    not_found, permanent_redirect, platform, redirect, search_params, unauthorized,
+    not_found, permanent_redirect, platform, redirect, request_ext, search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;
