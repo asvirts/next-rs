@@ -189,7 +189,7 @@ where
             Some(Matched::RouteHandler(_)) => RequestKind::RouteHandler,
             Some(Matched::Page(_)) | None => RequestKind::Document,
         };
-        let head = RequestHead::from_parts(parts, kind);
+        let head = RequestHead::from_parts(parts, kind).with_base_path(app.config().base_path);
         let req = handler::Request::new(head.clone(), body);
         let ctx = Arc::new(RequestContext {
             platform: self.platform.clone(),

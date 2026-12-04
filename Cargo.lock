@@ -289,6 +289,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-base-path"
+version = "0.0.0"
+dependencies = [
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-basic"
 version = "0.0.0"
 dependencies = [

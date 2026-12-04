@@ -1,0 +1,15 @@
+[package]
+name = "fixture-base-path"
+description = "A fixture app with `base_path = \"/docs\"` in its next.toml: pages, a route handler, middleware with a MATCHER, boundary pages and `public/` files, all served under /docs."
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+next.workspace = true
+
+[build-dependencies]
+next-build.workspace = true
+
+[dev-dependencies]
+next-test.workspace = true

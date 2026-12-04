@@ -1,5 +1,5 @@
-//! The request pipeline: the trailing-slash redirect, `public/` files,
-//! middleware, routing to pages and route handlers, the methods a page answers, the app's
+//! The request pipeline: `base_path`, the trailing-slash redirect, `public/`
+//! files, middleware, routing to pages and route handlers, the methods a page answers, the app's
 //! 404 for unmatched URLs, and the built-in 404 and 500.
 
 use std::future::Future;
@@ -53,8 +53,8 @@ impl std::fmt::Debug for Page {
     }
 }
 
-/// Answers one request, in Next's order: the trailing-slash 308, then the
-/// `public/` files (Next's filesystem step), then `matched`, the page or
+/// Answers one request, in Next's order: the built-in 404 for a path outside
+/// `base_path`, then the trailing-slash 308, then the `public/` files (Next's filesystem step), then `matched`, the page or
 /// route handler its URL matched, then the app's 404 (the root not_found.rs
 /// inside the root layout) or the built-in one, with the app's middleware
 /// between the files and routing. A HEAD gets the response a GET would, without the body.
@@ -83,15 +83,20 @@ async fn respond(
     req: Request,
     matched: Option<Matched>,
 ) -> Response<Body> {
-    let trailing_slash = app.config().trailing_slash;
-    if let Some(location) = trailing_slash_redirect(uri, trailing_slash) {
+    let config = app.config();
+    // Everything the app serves lives under `base_path`; the steps below
+    // see the path below it, as `MATCHER` and `public/` are written.
+    let Some(path) = config.below_base_path(uri.path()) else {
+        return responses::not_found();
+    };
+    if let Some(location) = trailing_slash_redirect(uri, path, config.trailing_slash) {
         return responses::permanent_redirect(&location);
     }
     // With `trailing_slash`, a file without a `.` in its name is asked for
     // with a slash after it.
-    let file = match uri.path().strip_suffix('/') {
-        Some(file) if trailing_slash && !file.is_empty() => file,
-        _ => uri.path(),
+    let file = match path.strip_suffix('/') {
+        Some(file) if config.trailing_slash && !file.is_empty() => file,
+        _ => path,
     };
     if let Some(res) = public::serve(files, file).await {
         // Files answer only GET and HEAD, as in Next; no page or route
@@ -102,7 +107,7 @@ async fn respond(
             responses::method_not_allowed()
         };
     }
-    match app.middleware().filter(|m| m.runs_on(uri.path())) {
+    match app.middleware().filter(|m| m.runs_on(path)) {
         Some(middleware) => run_middleware(app, middleware.call, mode, method, req, matched).await,
         None => route(app, mode, method, req, matched, None).await,
     }
@@ -304,10 +309,16 @@ fn finish(
     global_error: Option<fn(Error) -> AnyView>,
     mode: Mode,
 ) -> Response<Body> {
+    let ctx = context::current().expect("a document renders inside a request");
+    // Under `base_path`, as everything the app serves is.
+    let dev_script = || {
+        let base_path = ctx.request.as_ref().map_or("", |req| req.base_path());
+        dev::script_tag(base_path)
+    };
     if pending.is_empty() {
         // The dev script reloads an error page too, once the fix is built.
         if mode == Mode::Development {
-            out.insert_at_body_end(&dev::script_tag());
+            out.insert_at_body_end(&dev_script());
         }
         return responses::document(status, out.into_string());
     }
@@ -316,9 +327,8 @@ fn finish(
     let (mut shell, mut tail) = out.split_at_body_end();
     shell.push_str(stream::SWAP_SCRIPT);
     if mode == Mode::Development {
-        tail.insert_str(0, &dev::script_tag());
+        tail.insert_str(0, &dev_script());
     }
-    let ctx = context::current().expect("a page renders inside a request");
     responses::streamed_document(
         status,
         Body::stream(Streamed {
@@ -499,7 +509,11 @@ fn body_chunk(noindex: bool, document: Html) -> String {
 /// file, so a file's path with a `/` goes to the path without it. Paths
 /// under `/.well-known/` are left alone then, as Next leaves them. `None`
 /// for `/` and for paths already in shape.
-fn trailing_slash_redirect(uri: &Uri, trailing_slash: bool) -> Option<String> {
+///
+/// `below` is the path below `base_path`, which `/.well-known/` is checked
+/// against. The redirect keeps `base_path`, so `/docs/` goes to `/docs`
+/// and, with `trailing_slash` on, `/docs` to `/docs/`.
+fn trailing_slash_redirect(uri: &Uri, below: &str, trailing_slash: bool) -> Option<String> {
     let path = uri.path();
     if path == "/" {
         return None;
@@ -508,7 +522,7 @@ fn trailing_slash_redirect(uri: &Uri, trailing_slash: bool) -> Option<String> {
     let trimmed = path.trim_end_matches('/');
     let target = if !trailing_slash {
         slashed.then_some(trimmed)?.to_owned()
-    } else if path == "/.well-known" || path.starts_with("/.well-known/") {
+    } else if below == "/.well-known" || below.starts_with("/.well-known/") {
         return None;
     } else if trimmed
         .rsplit('/')
@@ -535,7 +549,33 @@ mod tests {
     use super::trailing_slash_redirect;
 
     fn redirect(path: &str, trailing_slash: bool) -> Option<String> {
-        trailing_slash_redirect(&path.parse().unwrap(), trailing_slash)
+        trailing_slash_redirect(&path.parse().unwrap(), path, trailing_slash)
+    }
+
+    /// The redirect for `path` with `base_path = "/docs"`.
+    fn redirect_under_docs(path: &str, trailing_slash: bool) -> Option<String> {
+        let below = path.strip_prefix("/docs").unwrap();
+        let below = if below.is_empty() { "/" } else { below };
+        trailing_slash_redirect(&path.parse().unwrap(), below, trailing_slash)
+    }
+
+    #[test]
+    fn under_a_base_path_the_redirect_keeps_it() {
+        assert_eq!(
+            redirect_under_docs("/docs/", false).as_deref(),
+            Some("/docs")
+        );
+        assert_eq!(redirect_under_docs("/docs", false), None);
+        assert_eq!(
+            redirect_under_docs("/docs", true).as_deref(),
+            Some("/docs/")
+        );
+        assert_eq!(redirect_under_docs("/docs/", true), None);
+        assert_eq!(
+            redirect_under_docs("/docs/a?q=1", true).as_deref(),
+            Some("/docs/a/?q=1")
+        );
+        assert_eq!(redirect_under_docs("/docs/.well-known/x", true), None);
     }
 
     #[test]

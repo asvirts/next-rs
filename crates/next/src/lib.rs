@@ -120,7 +120,10 @@
 //! itself. An optional `pub const MATCHER: &[&str]` limits it to the paths
 //! its patterns match, in Next's syntax (`/dashboard/:path*`); without one it
 //! runs on every request but `public/` files and `/_next/…`. build.rs checks
-//! every pattern against the app's pages and route handlers.
+//! every pattern against the app's pages and route handlers. With
+//! `base_path = "/docs"` in `next.toml`, patterns and `req.path()` are below
+//! it, while every `Route` is written with it, so a redirect to a `Route`
+//! stays under `/docs`.
 //!
 //! ```ignore
 //! // middleware.rs

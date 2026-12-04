@@ -287,7 +287,10 @@ fn a_base_path_must_match_the_path_a_browser_sends() {
     assert!(error("base_path = \"/a/./b\"\n").contains("must not hold `.` as a segment"));
     for bad in ["/my docs", "/docs?x", "/docs#x", "/caf%C3%A9", "/café"] {
         let err = error(&format!("base_path = {bad:?}\n"));
-        assert!(err.starts_with("next.toml:1:13: invalid `base_path`"), "{err}");
+        assert!(
+            err.starts_with("next.toml:1:13: invalid `base_path`"),
+            "{err}"
+        );
         assert!(err.contains("letters, digits and"), "{err}");
     }
 }

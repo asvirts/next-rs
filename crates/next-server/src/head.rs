@@ -29,6 +29,8 @@ pub struct RequestHead {
     cookies: Cookies,
     kind: RequestKind,
     extensions: Extensions,
+    /// The app's `base_path`, which [`path`](RequestHead::path) is below.
+    base_path: &'static str,
 }
 
 impl RequestHead {
@@ -46,7 +48,15 @@ impl RequestHead {
             cookies,
             kind,
             extensions: Extensions::new(),
+            base_path: "",
         }
+    }
+
+    /// This head for an app served under `base_path`, which
+    /// [`path`](RequestHead::path) is below.
+    pub(crate) fn with_base_path(mut self, base_path: &'static str) -> Self {
+        self.base_path = base_path;
+        self
     }
 
     /// This head with the URL `uri`, as a middleware rewrite leaves it. Its
@@ -61,14 +71,27 @@ impl RequestHead {
         &self.method
     }
 
-    /// The URL as it was sent.
+    /// The URL as it was sent, `base_path` and all.
     pub fn uri(&self) -> &Uri {
         &self.uri
     }
 
-    /// The URL's path, still encoded, without the query: `/blog/hello`.
+    /// The URL's path below `base_path`, still encoded, without the query:
+    /// `/blog/hello` for `/docs/blog/hello` with `base_path = "/docs"`, and
+    /// `/` for `/docs` itself. It's the path `MATCHER`'s patterns and the
+    /// URL rules are written against. Without a `base_path`, it's the
+    /// URL's whole path.
+    ///
+    /// A head built by `next_test::request` has no `base_path`, so a test
+    /// of middleware builds it from the path below it, such as
+    /// `request::get("/dashboard")`.
     pub fn path(&self) -> &str {
-        self.uri.path()
+        let path = self.uri.path();
+        match path.strip_prefix(self.base_path) {
+            Some("") => "/",
+            Some(below) if below.starts_with('/') => below,
+            _ => path,
+        }
     }
 
     /// The request's headers, read-only.
@@ -79,6 +102,11 @@ impl RequestHead {
     /// The cookies the request sent.
     pub fn cookies(&self) -> &Cookies {
         &self.cookies
+    }
+
+    /// The app's `base_path`, empty when it has none.
+    pub(crate) fn base_path(&self) -> &'static str {
+        self.base_path
     }
 
     /// The URL's query, decoded.

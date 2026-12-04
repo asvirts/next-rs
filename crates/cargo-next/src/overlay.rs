@@ -202,7 +202,7 @@ impl Overlay {
              {script}</body></html>",
             title = escape(self.title),
             summary = escape(&self.summary),
-            script = next_server::dev::script_tag(),
+            script = next_server::dev::script_tag(""),
         )
     }
 
