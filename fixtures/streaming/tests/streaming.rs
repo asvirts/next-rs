@@ -165,3 +165,51 @@ fn a_streaming_body_is_send() {
     let res = Frames::get(&app, "/");
     assert_send(&res.res);
 }
+
+/// The path of every page in the fixture's `app/` folder.
+fn every_page() -> Vec<String> {
+    fn walk(dir: &std::path::Path, path: &str, pages: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{path}/{name}"), pages);
+            } else if name == "page.rs" {
+                pages.push(if path.is_empty() {
+                    "/".into()
+                } else {
+                    path.into()
+                });
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"),
+        "",
+        &mut pages,
+    );
+    pages.sort();
+    pages
+}
+
+/// Moving the Clock in one big step finishes every boundary at once, so each
+/// is sent in place: in the Shell if the Shell was still waiting, and
+/// otherwise in the chunk of the boundary around it. Moving it 1ms at a time
+/// streams each one on its own. Either way the document ends up the same.
+#[test]
+fn every_page_ends_up_the_same_whether_the_clock_moves_in_one_step_or_many() {
+    let pages = every_page();
+    assert!(pages.len() >= 8, "{pages:?}");
+    for path in &pages {
+        let at_once = common::get_stepping(&next_test::app!(), path, Duration::from_secs(10));
+        let by_ms = common::get_stepping(&next_test::app!(), path, Duration::from_millis(1));
+        assert_eq!(at_once.status(), by_ms.status(), "{path}");
+        assert_eq!(at_once.text(), by_ms.text(), "{path}");
+        assert!(
+            at_once.html().select("p.loading").is_empty(),
+            "{path}: {}",
+            at_once.text()
+        );
+    }
+}

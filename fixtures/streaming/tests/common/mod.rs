@@ -9,10 +9,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::Request;
-use next_test::{StreamingResponse, TestApp};
+use next_test::{StreamingResponse, TestApp, TestResponse};
 
 /// A waker that records whether it was woken.
 #[derive(Default)]
@@ -84,4 +85,18 @@ impl Frames {
     pub fn expect_end(&mut self) {
         assert_eq!(self.next(), Some(None), "the body didn't end");
     }
+}
+
+/// GETs `path` through `TestApp::get`, moving the Clock on by `step` each
+/// time the request is left waiting, until the whole response has arrived.
+pub fn get_stepping(app: &TestApp, path: &str, step: Duration) -> TestResponse {
+    let flag = Arc::new(Flag::default());
+    let mut fut = Box::pin(app.get(path));
+    for _ in 0..100_000 {
+        if let Some(res) = drive(&flag, |cx| fut.as_mut().poll(cx)) {
+            return res;
+        }
+        app.clock().advance(step);
+    }
+    panic!("{path} was still waiting after 100000 steps of {step:?}");
 }
