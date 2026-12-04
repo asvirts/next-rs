@@ -7,16 +7,21 @@
 //! default. An unknown key, a wrong type or a bad value is a [`Diagnostic`]
 //! with the file, line and column, and an unknown key gets a did-you-mean.
 //!
+//! It also holds the path-pattern syntax that middleware's `MATCHER` and the
+//! URL rules share, with the one matcher the build and the server both use.
+//!
 //! This crate depends only on `serde` and `toml`, so it builds for wasm32.
 
 #![warn(missing_docs)]
 
 mod diagnostic;
+mod pattern;
 mod schema;
 
 use std::path::Path;
 
-pub use diagnostic::Diagnostic;
+pub use diagnostic::{Diagnostic, closest};
+pub use pattern::{Capture, Captures, PathPattern, PatternError, RouteSegment};
 pub use schema::{
     Adapter, AdapterConfig, CacheLife, Config, Css, Dev, HeaderRule, Hyper, RedirectRule,
     RewriteRule, StaleTimes, UnknownAdapter, Vercel,
