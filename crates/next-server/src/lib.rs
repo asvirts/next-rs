@@ -15,6 +15,7 @@ mod context;
 pub mod dev;
 pub mod env_files;
 mod failure;
+mod head;
 mod manifest;
 pub mod metadata;
 mod outcome;
@@ -31,6 +32,8 @@ mod service;
 pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
 pub use context::{NoRequestContext, env, platform, with_platform};
+pub use cookie::Cookie;
+pub use head::{Cookies, Headers, RequestHead, RequestKind};
 pub use manifest::Manifest;
 pub use metadata::Metadata;
 pub use outcome::{
@@ -39,7 +42,7 @@ pub use outcome::{
 };
 pub use public::file_in_folder;
 pub use query::{Query, QueryError};
-pub use request::search_params;
+pub use request::{connection, cookies, headers, search_params};
 pub use route::{Href, IntoHref, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};

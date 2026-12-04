@@ -69,6 +69,13 @@
 //! in Next, it renders inside the Segment's own layout, so the layouts above
 //! and in the Segment are sent at once around it.
 //!
+//! Any page, layout, component or `metadata` export can read the request
+//! it is answering, without being handed it: [`search_params()`] gives the
+//! URL's decoded query, [`cookies()`] the cookies, [`headers()`] the headers,
+//! read-only, and [`connection()`] reads nothing but says the code renders
+//! for each request. Each is async and returns `Err(NoRequestContext)`
+//! outside a request.
+//!
 //! A layout.rs or page.rs may also export `metadata`, which returns the
 //! page's [`Metadata`]: its title, description, robots, canonical URL, Open
 //! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
@@ -96,9 +103,10 @@ mod suspense;
 pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{
-    App, AppService, Forbidden, Href, IntoHref, Metadata, Mode, NoRequestContext, NotFound,
-    Platform, Query, QueryError, Redirect, Unauthorized, env, forbidden, not_found,
-    permanent_redirect, platform, redirect, search_params, unauthorized,
+    App, AppService, Cookie, Cookies, Forbidden, Headers, Href, IntoHref, Metadata, Mode,
+    NoRequestContext, NotFound, Platform, Query, QueryError, Redirect, RequestHead, RequestKind,
+    Unauthorized, connection, cookies, env, forbidden, headers, not_found, permanent_redirect,
+    platform, redirect, search_params, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;

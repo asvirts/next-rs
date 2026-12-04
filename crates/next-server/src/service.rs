@@ -11,7 +11,7 @@ use next_view::{AnyView, Error};
 
 use crate::config::AppConfig;
 use crate::context::{RequestContext, WithContext};
-use crate::request::RequestHead;
+use crate::head::{RequestHead, RequestKind};
 use crate::router::{self, Page};
 use crate::{Body, Platform};
 
@@ -142,11 +142,9 @@ impl<B> tower_service::Service<Request<B>> for AppService {
         let ctx = Arc::new(RequestContext {
             platform: self.platform.clone(),
             mode: self.mode,
-            request: Some(RequestHead {
-                method: parts.method,
-                uri: parts.uri,
-                headers: parts.headers,
-            }),
+            // Every request is a Document until route handlers, actions and
+            // the client router send the other kinds.
+            request: Some(RequestHead::from_parts(parts, RequestKind::Document)),
         });
         let platform = self.platform.clone();
         let mode = self.mode;

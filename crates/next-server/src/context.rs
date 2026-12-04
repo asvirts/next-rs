@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use crate::request::RequestHead;
+use crate::head::RequestHead;
 use crate::{Mode, Platform};
 
 /// What a request carries ambiently.
