@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{
     CLIENT_PATH, Dev, EVENTS_PATH, EventStream, add_public_files, assert_serves_public_files,
@@ -16,6 +16,13 @@ use common::{
 /// The time between the saves of a burst: long enough for each to arrive as
 /// its own file event, well inside the debounce window.
 const SAVE_GAP: Duration = Duration::from_millis(20);
+
+/// `cargo next dev`'s debounce window (`DEBOUNCE` in src/dev.rs): changes
+/// that arrive closer together than this make one rebuild.
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How many times to try saving a burst before giving up.
+const BURST_TRIES: usize = 5;
 
 #[test]
 fn editing_the_home_page_reloads_open_tabs_with_the_new_html() {
@@ -49,20 +56,60 @@ fn editing_the_home_page_reloads_open_tabs_with_the_new_html() {
 
 #[test]
 fn a_burst_of_saves_makes_one_rebuild() {
+    let mut slowest = Vec::new();
+    for _ in 0..BURST_TRIES {
+        match try_a_burst_of_saves() {
+            Ok(()) => return,
+            Err(gap) => slowest.push(gap),
+        }
+    }
+    panic!(
+        "no burst of saves landed inside the debounce window in {BURST_TRIES} tries; the widest \
+         gaps between saves were {slowest:?}"
+    );
+}
+
+/// Saves a burst into a fresh app under `dev` and checks it made one build
+/// and one reload. Returns the widest gap between two saves instead when
+/// the saves themselves were too slow to make a burst.
+fn try_a_burst_of_saves() -> Result<(), Duration> {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "burst");
     let dev = Dev::start(&app);
     let tab = EventStream::open(dev.port, EVENTS_PATH);
 
-    // Saves a few milliseconds apart, as an editor's "save all" or a
-    // formatter makes them. This spaces the input; it waits on nothing.
-    for n in 1..=5 {
-        write_home_page(&app, &format!("Save {n}"));
+    // An editor's "save all": each of the app's files saved once, a few
+    // milliseconds apart, the home page with new text. This spaces the
+    // input; it waits on nothing. Each file once, since writing a file again
+    // while the disk is busy can wait for its last write to reach the disk.
+    let mut saves = Vec::new();
+    for file in ["build.rs", "next.toml", "src/lib.rs", "app/layout.rs"] {
+        let path = app.join(file);
+        let contents = std::fs::read(&path).unwrap();
+        let start = Instant::now();
+        std::fs::write(&path, contents).unwrap();
+        saves.push((start, Instant::now()));
         std::thread::sleep(SAVE_GAP);
+    }
+    let start = Instant::now();
+    write_home_page(&app, "Saved");
+    saves.push((start, Instant::now()));
+    // A write can still block while the disk is busy, as it is while the
+    // other tests build. Saves that end up as far apart as the debounce
+    // window are rightly separate rebuilds, and say nothing about it. A
+    // save's file event comes while it's written, so two saves' events are
+    // at most this far apart; half the window is left for the watcher.
+    let widest = saves
+        .windows(2)
+        .map(|pair| pair[1].1 - pair[0].0)
+        .max()
+        .unwrap();
+    if widest >= DEBOUNCE / 2 {
+        return Err(widest);
     }
     assert!(tab.next().starts_with("event: reload\n"));
     let (_, body) = get(dev.port, "/");
-    assert!(body.contains("<h1>Save 5</h1>"), "{body}");
+    assert!(body.contains("<h1>Saved</h1>"), "{body}");
 
     // A later save marks the end of the burst's output: everything printed
     // before its rebuild belongs to the burst.
@@ -83,6 +130,7 @@ fn a_burst_of_saves_makes_one_rebuild() {
         tab.events.try_recv().is_err(),
         "the burst should send one reload"
     );
+    Ok(())
 }
 
 #[test]
