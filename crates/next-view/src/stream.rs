@@ -16,9 +16,15 @@
 //! <template id="next-c-0">…content…</template><script>__next_s(0)</script>
 //! ```
 //!
+//! A boundary nested in another's content has its markers in that content,
+//! so its chunk always comes after the chunk that carries them. If it has
+//! finished by then, it's in that content already and has no chunk.
+//!
 //! The swap function is defined once, at the end of the Shell, and only when
 //! something is pending. It batches reveals, at most one batch every 300 ms,
-//! so content that finishes close together appears together.
+//! so content that finishes close together appears together, as React 19's
+//! inline script does. The server sends each chunk as soon as it's ready;
+//! only the browser waits.
 //!
 //! [`final_document`] applies the same swaps to the markup itself, which is
 //! how tests see the document a browser ends up with.
@@ -45,10 +51,13 @@ fn chunk_end(id: usize) -> String {
 /// The script that defines the swap function, written at the end of the
 /// Shell when a boundary is pending.
 ///
-/// `__next_s(n)` queues boundary `n`. A batch runs 300 ms after the last one
-/// (or after the Shell), and for each queued boundary removes everything from
-/// its start marker to its end marker and puts the content template's
-/// content in its place.
+/// `__next_s(n)` queues boundary `n`. The queue is revealed in one batch, no
+/// sooner than 300 ms after the last batch (or the Shell): at once if that
+/// has passed already, and otherwise together with whatever else arrives in
+/// the meantime. For each queued boundary, in the order they arrived, the
+/// batch removes everything from its start marker to its end marker and puts
+/// the content template's content in its place, so a nested boundary queued
+/// in the same batch as the one around it finds its markers in place.
 pub const SWAP_SCRIPT: &str = "<script>(()=>{let q=[],t=0,l=Date.now();\
 const r=()=>{t=0;l=Date.now();for(const n of q.splice(0)){\
 const s=document.getElementById(\"next-b-\"+n),c=document.getElementById(\"next-c-\"+n);\
