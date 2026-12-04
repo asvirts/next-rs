@@ -78,6 +78,10 @@ fn new_then_test_then_dev_serves_the_home_page() {
     );
     assert!(body.starts_with("<!DOCTYPE html>"), "{body}");
     assert!(body.contains("<h1>Hello from next.rs</h1>"), "{body}");
+    // The framework writes the charset and viewport tags; the skeleton's
+    // layout doesn't write them again.
+    assert_eq!(body.matches("<meta charset").count(), 1, "{body}");
+    assert_eq!(body.matches(r#"name="viewport""#).count(), 1, "{body}");
 
     let (head, _) = get(port, "/no-such-page");
     assert!(head.starts_with("HTTP/1.1 404"), "{head}");
