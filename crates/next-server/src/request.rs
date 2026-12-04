@@ -22,12 +22,18 @@ pub fn search_params() -> impl Future<Output = Result<Query, NoRequestContext>> 
     read(RequestHead::search_params)
 }
 
-/// The cookies the request sent, as a page, layout, component or `metadata`
-/// export sees them: `next::cookies().await?.get("session")`. Outside a
-/// request it returns `Err(NoRequestContext)`; it never panics.
+/// The request's cookies, as a page, layout, component, `metadata` export
+/// or route handler sees them: `next::cookies().await?.get("session")`.
+/// They're the ones the request sent, with the changes a route handler has
+/// made with [`Cookies::set`] and [`Cookies::delete`], which only a route
+/// handler can call. Outside a request it returns `Err(NoRequestContext)`;
+/// it never panics.
 #[track_caller]
 pub fn cookies() -> impl Future<Output = Result<Cookies, NoRequestContext>> + Send + 'static {
-    read(|head| head.cookies().clone())
+    read(|head| match context::current() {
+        Some(ctx) => head.cookies().with_changes(ctx.cookie_changes.clone()),
+        None => head.cookies().clone(),
+    })
 }
 
 /// The request's headers, read-only, as a page, layout, component or

@@ -253,6 +253,10 @@ impl fmt::Debug for RouteHandler {
 /// NotFound, Forbidden and Unauthorized with an empty 404, 403 or 401, since
 /// a handler answers raw responses and no boundary page renders. Any other
 /// error is a failure (see [`failure`]).
+///
+/// Cookies may be set while the fn runs. The ones it set become
+/// `Set-Cookie` headers on its response, after its own, or on its Redirect;
+/// any other outcome drops them.
 pub(crate) async fn respond(mut handler: RouteHandler, req: Request) -> Response<Body> {
     let method = req.method().clone();
     let call = match handler.take(&method) {
@@ -273,16 +277,32 @@ pub(crate) async fn respond(mut handler: RouteHandler, req: Request) -> Response
                 .expect("method names are valid header values");
         }
     };
-    match call(req).await {
-        Ok(res) => res,
-        Err(error) => match outcome::of(error) {
-            Outcome::Redirect(target) => responses::redirect_to(&target),
-            Outcome::NotFound => StatusCode::NOT_FOUND.into_response(),
-            Outcome::Forbidden => StatusCode::FORBIDDEN.into_response(),
-            Outcome::Unauthorized => StatusCode::UNAUTHORIZED.into_response(),
-            Outcome::Failure(error) => failure(&error),
-        },
+    // Cookies may be set while the handler runs, not while its body streams.
+    let cookies = context::current().map(|ctx| ctx.cookie_changes.clone());
+    if let Some(cookies) = &cookies {
+        cookies.allow(true);
     }
+    let result = call(req).await;
+    // As in Next, the cookies a handler set go with its response or its
+    // Redirect, and are dropped when it answers any other way.
+    let (mut res, keep_cookies) = match result {
+        Ok(res) => (res, true),
+        Err(error) => match outcome::of(error) {
+            Outcome::Redirect(target) => (responses::redirect_to(&target), true),
+            Outcome::NotFound => (StatusCode::NOT_FOUND.into_response(), false),
+            Outcome::Forbidden => (StatusCode::FORBIDDEN.into_response(), false),
+            Outcome::Unauthorized => (StatusCode::UNAUTHORIZED.into_response(), false),
+            Outcome::Failure(error) => (failure(&error), false),
+        },
+    };
+    if let Some(cookies) = cookies {
+        if keep_cookies {
+            cookies.finish(res.headers_mut());
+        } else {
+            cookies.discard();
+        }
+    }
+    res
 }
 
 /// The 500 a route handler's failure answers, as `text/plain`: the full

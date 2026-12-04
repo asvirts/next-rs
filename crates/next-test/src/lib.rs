@@ -41,9 +41,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use http::header::SET_COOKIE;
 use http::{HeaderMap, Request, StatusCode};
 use http_body::Body as _;
-use next_server::{App, AppService, Clock, Env, Files, IntoPath, Mode, Platform, PlatformBuilder};
+use next_server::{
+    App, AppService, Clock, Cookie, Env, Files, IntoPath, Mode, Platform, PlatformBuilder,
+};
 use tower_service::Service as _;
 
 pub use html::{Document, Selection};
@@ -287,6 +290,24 @@ impl TestResponse {
     /// The headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
+    }
+
+    /// The cookies the response sets, parsed from its `Set-Cookie` headers
+    /// in order, with their attributes: `res.cookies()[0].http_only()`. A
+    /// deleted cookie is one with an empty value that has already expired.
+    /// Panics if a `Set-Cookie` header isn't a cookie.
+    pub fn cookies(&self) -> Vec<Cookie<'static>> {
+        self.headers
+            .get_all(SET_COOKIE)
+            .iter()
+            .map(|value| {
+                let text = value
+                    .to_str()
+                    .unwrap_or_else(|_| panic!("a Set-Cookie header isn't text: {value:?}"));
+                Cookie::parse_encoded(text.to_owned())
+                    .unwrap_or_else(|e| panic!("`Set-Cookie: {text}` isn't a cookie: {e}"))
+            })
+            .collect()
     }
 
     /// The body's bytes, as sent.

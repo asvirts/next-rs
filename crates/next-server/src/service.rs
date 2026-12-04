@@ -160,6 +160,7 @@ where
             platform: self.platform.clone(),
             mode: self.mode,
             request: Some(head),
+            cookie_changes: Arc::default(),
         });
         let platform = self.platform.clone();
         let mode = self.mode;
