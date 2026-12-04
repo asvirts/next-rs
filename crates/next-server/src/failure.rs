@@ -57,6 +57,12 @@ pub(crate) fn boundary_failed(error: Error) {
         Outcome::NotFound => {
             tracing::warn!("a Suspense boundary returned NotFound after the Shell was sent")
         }
+        Outcome::Forbidden => {
+            tracing::warn!("a Suspense boundary returned Forbidden after the Shell was sent")
+        }
+        Outcome::Unauthorized => {
+            tracing::warn!("a Suspense boundary returned Unauthorized after the Shell was sent")
+        }
         Outcome::Redirect(target) => tracing::warn!(
             to = %target.location(),
             "a Suspense boundary returned a Redirect after the Shell was sent"

@@ -219,6 +219,25 @@ mod tests {
     }
 
     #[test]
+    fn forbidden_and_unauthorized_pages_with_no_root_layout_at_or_above_them_are_errors() {
+        for (file, what) in [
+            ("forbidden.rs", "every forbidden page needs"),
+            ("unauthorized.rs", "every unauthorized page needs"),
+        ] {
+            let dir = app(&["(site)/layout.rs", "(site)/page.rs", file]);
+            let err = generate(&dir.path().join("app")).unwrap_err();
+            assert!(err.contains("missing root layout"), "{err}");
+            assert!(err.contains(file), "{err}");
+            assert!(err.contains(what), "{err}");
+
+            let nested = format!("blog/{file}");
+            let dir = app(&["layout.rs", file, &nested, "blog/page.rs"]);
+            let err = generate(&dir.path().join("app"));
+            assert!(err.is_ok(), "{err:?}");
+        }
+    }
+
+    #[test]
     fn a_global_error_page_belongs_only_at_the_root_of_app() {
         for folder in ["blog", "(site)"] {
             let misplaced = format!("{folder}/global_error.rs");

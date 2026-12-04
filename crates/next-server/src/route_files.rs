@@ -11,7 +11,7 @@ use std::future::Future;
 use http::StatusCode;
 use next_view::{AnyView, AsyncView, Awaited, Children, Error, Html, IntoView, Ready, View};
 
-use crate::{NotFound, failure, outcome};
+use crate::{Forbidden, NotFound, Unauthorized, failure, outcome};
 
 /// Puts `$item`, a trait for page fns, under the `on_unimplemented`
 /// diagnostic every page fn's error shares, with `$message` as its headline.
@@ -91,6 +91,38 @@ macro_rules! __not_found_fn_diagnostic {
             note = "a not_found.rs exports `pub fn not_found() -> impl View`, which may be an `async fn`",
             note = "a not-found page takes no `Params`, as in Next",
             note = "a not-found page that can fail returns `next::Result<impl View>` instead"
+        )]
+        $item
+    };
+}
+
+/// [`__page_fn_diagnostic!`] for forbidden fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __forbidden_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `forbidden` fn has the wrong signature",
+            note = "a forbidden.rs exports `pub fn forbidden() -> impl View`, which may be an `async fn`",
+            note = "a forbidden page takes no `Params`, as in Next",
+            note = "a forbidden page that can fail returns `next::Result<impl View>` instead"
+        )]
+        $item
+    };
+}
+
+/// [`__page_fn_diagnostic!`] for unauthorized fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __unauthorized_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `unauthorized` fn has the wrong signature",
+            note = "an unauthorized.rs exports `pub fn unauthorized() -> impl View`, which may be an `async fn`",
+            note = "an unauthorized page takes no `Params`, as in Next",
+            note = "an unauthorized page that can fail returns `next::Result<impl View>` instead"
         )]
         $item
     };
@@ -253,6 +285,72 @@ where
     }
 }
 
+crate::__forbidden_fn_diagnostic! {
+    "`{Self}` isn't a `forbidden` fn that next.rs can call",
+    /// A `forbidden` fn: `forbidden()`, sync or async. `Args` tells the impls
+    /// apart and is always inferred.
+    pub trait ForbiddenFn<Args> {
+        /// Calls the forbidden fn.
+        fn call(self) -> AnyView;
+    }
+}
+
+// As for `LoadingFn`, one impl each for sync and async fns.
+impl<F, V> ForbiddenFn<Ready> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Ready>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
+impl<F, V> ForbiddenFn<Awaited> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Awaited>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
+crate::__unauthorized_fn_diagnostic! {
+    "`{Self}` isn't an `unauthorized` fn that next.rs can call",
+    /// An `unauthorized` fn: `unauthorized()`, sync or async. `Args` tells
+    /// the impls apart and is always inferred.
+    pub trait UnauthorizedFn<Args> {
+        /// Calls the unauthorized fn.
+        fn call(self) -> AnyView;
+    }
+}
+
+// As for `LoadingFn`, one impl each for sync and async fns.
+impl<F, V> UnauthorizedFn<Ready> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Ready>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
+impl<F, V> UnauthorizedFn<Awaited> for F
+where
+    F: FnOnce() -> V,
+    V: IntoView<Awaited>,
+    V::View: Send + 'static,
+{
+    fn call(self) -> AnyView {
+        AnyView::new(self().into_view())
+    }
+}
+
 crate::__error_fn_diagnostic! {
     "`{Self}` isn't an `error` fn that next.rs can call",
     /// An `error` fn: `error(&error)`, sync or async. `Args` tells the impls
@@ -349,8 +447,8 @@ where
 /// It sits inside the Segment's own layout, so the layout's own failure goes
 /// to the boundary above, as in Next.
 ///
-/// NotFound and Redirect go past it to the framework (ADR-0006). Every
-/// failure it catches is logged with its digest.
+/// NotFound, Forbidden, Unauthorized and Redirect go past it (ADR-0006).
+/// Every failure it catches is logged with its digest.
 pub fn error_boundary(
     error: impl FnOnce(Error) -> AnyView + Send + 'static,
     children: Children,
@@ -384,10 +482,33 @@ pub fn not_found_boundary(
     outcome_boundary::<NotFound>(StatusCode::NOT_FOUND, not_found, children)
 }
 
-/// The boundary a Route file for the outcome `O` (NotFound now; Forbidden
-/// and Unauthorized later) puts around `children`: `view` replaces them if
-/// anything in them returns `O`, and a Shell showing it answers `status`.
-/// Everything else goes past it to the boundary above.
+/// A Segment's forbidden boundary around `children`: if anything in them
+/// returns Forbidden, `forbidden`, which calls the Segment's `forbidden.rs`,
+/// renders in their place, and a Shell showing it answers 403. It sits where
+/// the not-found boundary does, and lets everything else past, as that does.
+pub fn forbidden_boundary(
+    forbidden: impl FnOnce() -> AnyView + Send + 'static,
+    children: Children,
+) -> AnyView {
+    outcome_boundary::<Forbidden>(StatusCode::FORBIDDEN, forbidden, children)
+}
+
+/// A Segment's unauthorized boundary around `children`: if anything in them
+/// returns Unauthorized, `unauthorized`, which calls the Segment's
+/// `unauthorized.rs`, renders in their place, and a Shell showing it answers
+/// 401. It sits where the not-found boundary does, and lets everything else
+/// past, as that does.
+pub fn unauthorized_boundary(
+    unauthorized: impl FnOnce() -> AnyView + Send + 'static,
+    children: Children,
+) -> AnyView {
+    outcome_boundary::<Unauthorized>(StatusCode::UNAUTHORIZED, unauthorized, children)
+}
+
+/// The boundary a Route file for the outcome `O` (NotFound, Forbidden or
+/// Unauthorized) puts around `children`: `view` replaces them if anything in
+/// them returns `O`, and a Shell showing it answers `status`. Everything else
+/// goes past it to the boundary above.
 fn outcome_boundary<O: std::error::Error + 'static>(
     status: StatusCode,
     view: impl FnOnce() -> AnyView + Send + 'static,
@@ -553,6 +674,56 @@ macro_rules! __not_found_fn {
             /// Calls `not_found`.
             pub fn call<F: NotFoundPage<A>, A>(not_found: F) -> $crate::__private::AnyView {
                 $crate::__private::NotFoundFn::call(not_found)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for a forbidden page: declares the module `$name` with a
+/// `call` fn that calls a `forbidden` fn through [`ForbiddenFn`], under a
+/// trait whose `on_unimplemented` message is `$message`. A forbidden page
+/// takes no `Params`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __forbidden_fn {
+    ($name:ident, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__forbidden_fn_diagnostic! {
+                $message,
+                pub trait ForbiddenPage<A>: $crate::__private::ForbiddenFn<A> {}
+            }
+
+            impl<F: $crate::__private::ForbiddenFn<A>, A> ForbiddenPage<A> for F {}
+
+            /// Calls `forbidden`.
+            pub fn call<F: ForbiddenPage<A>, A>(forbidden: F) -> $crate::__private::AnyView {
+                $crate::__private::ForbiddenFn::call(forbidden)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for an unauthorized page: declares the module `$name` with
+/// a `call` fn that calls an `unauthorized` fn through [`UnauthorizedFn`],
+/// under a trait whose `on_unimplemented` message is `$message`. An
+/// unauthorized page takes no `Params`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __unauthorized_fn {
+    ($name:ident, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__unauthorized_fn_diagnostic! {
+                $message,
+                pub trait UnauthorizedPage<A>: $crate::__private::UnauthorizedFn<A> {}
+            }
+
+            impl<F: $crate::__private::UnauthorizedFn<A>, A> UnauthorizedPage<A> for F {}
+
+            /// Calls `unauthorized`.
+            pub fn call<F: UnauthorizedPage<A>, A>(unauthorized: F) -> $crate::__private::AnyView {
+                $crate::__private::UnauthorizedFn::call(unauthorized)
             }
         }
     };

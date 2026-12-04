@@ -1,5 +1,6 @@
 //! A Redirect to a Route or an Href, from a page or a nested component,
-//! directly or through `?`: 307 by default, 308 when permanent, with the
+//! directly, through `?` or through `next::redirect()` and
+//! `next::permanent_redirect()`: 307 by default, 308 when permanent, with the
 //! encoded target in `Location`.
 
 use next_test::TestResponse;
@@ -44,4 +45,18 @@ async fn a_nested_component_returning_a_redirect_redirects_the_page() {
     let res = next_test::app!().get("/account").await;
 
     assert_redirect(&res, 307, "/");
+}
+
+#[next_test::test]
+async fn the_redirect_helper_is_a_307_to_the_routes_path() {
+    let res = next_test::app!().get("/go-home").await;
+
+    assert_redirect(&res, 307, "/about");
+}
+
+#[next_test::test]
+async fn the_permanent_redirect_helper_is_a_308_to_the_href() {
+    let res = next_test::app!().get("/relocated").await;
+
+    assert_redirect(&res, 308, "/search?q=moved");
 }

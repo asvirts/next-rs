@@ -93,9 +93,10 @@ async fn respond(
 /// The response is committed once the Shell is ready: everything outside the
 /// Suspense boundaries whose content hasn't finished, with each boundary in
 /// it that caught something showing its Route file: an Error boundary's
-/// error.rs makes it a 500, a not-found boundary's not_found.rs a 404 marked
-/// `noindex`. NotFound no not-found boundary caught gets the built-in 404. A
-/// failure no Error boundary caught replaces the whole document with
+/// error.rs makes it a 500, and a not-found, forbidden or unauthorized
+/// boundary's Route file a 404, 403 or 401 marked `noindex`. NotFound,
+/// Forbidden or Unauthorized no such boundary caught gets the built-in 404,
+/// 403 or 401. A failure no Error boundary caught replaces the whole document with
 /// `global_error`, the app's global_error.rs, or the built-in 500. If no
 /// boundary is pending, the whole document is one chunk. Otherwise the Shell
 /// goes first, with those boundaries' fallbacks, and the body renders the
@@ -168,7 +169,8 @@ async fn document(parts: Render, root: impl View + Send + 'static) -> (Html, Pen
 /// The document for an `error` no Error boundary caught, and its status, or
 /// the redirect it asked for.
 ///
-/// NotFound and a Redirect are the framework's (ADR-0006). A failure goes to
+/// NotFound, Forbidden, Unauthorized and a Redirect are the framework's
+/// (ADR-0006). A failure goes to
 /// `global_error`, the app's global_error.rs, which replaces the root layout,
 /// so it renders as the whole document. Without one, or if it fails too, the
 /// failure gets the built-in 500.
@@ -192,6 +194,8 @@ async fn uncaught(
     let (status, out) = match outcome {
         Outcome::Redirect(target) => return Err(responses::redirect_to(&target)),
         Outcome::NotFound => (StatusCode::NOT_FOUND, responses::not_found_document()),
+        Outcome::Forbidden => (StatusCode::FORBIDDEN, responses::forbidden_document()),
+        Outcome::Unauthorized => (StatusCode::UNAUTHORIZED, responses::unauthorized_document()),
         Outcome::Failure(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             failure::server_error(&error, mode),

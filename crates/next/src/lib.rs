@@ -31,11 +31,12 @@
 //! `app/global_error.rs`, the last resort. It exports
 //! `pub fn global_error(error: &next::Error) -> impl View` (sync or async)
 //! and replaces the root layout, so its view writes its own `html` and
-//! `body`, and the response is a 500. NotFound and a Redirect never reach it.
-//! An app without one, or whose global_error.rs fails too, gets the
-//! framework's built-in 500.
+//! `body`, and the response is a 500. NotFound, Forbidden, Unauthorized and a
+//! Redirect never reach it. An app without one, or whose global_error.rs
+//! fails too, gets the framework's built-in 500.
 //!
-//! A page, layout or component that returns [`NotFound`] goes to the nearest
+//! A page, layout or component that returns [`NotFound`] (or
+//! [`not_found()`], as in `.ok_or_else(next::not_found)?`) goes to the nearest
 //! not-found boundary: the `not_found.rs` of its Segment or a Segment above
 //! it. That exports `pub fn not_found() -> impl View` (sync or async), which
 //! renders in place of the Segment's page and everything below it, inside
@@ -45,6 +46,16 @@
 //! no page matches renders `app/not_found.rs` inside `app/layout.rs` when
 //! both exist. Otherwise, and for NotFound no not_found.rs catches, the
 //! framework answers with its built-in 404, also marked `noindex`.
+//!
+//! [`Forbidden`] ([`forbidden()`]) and [`Unauthorized`] ([`unauthorized()`])
+//! work the same way, through `forbidden.rs` and `unauthorized.rs`, which
+//! export `pub fn forbidden() -> impl View` and
+//! `pub fn unauthorized() -> impl View`, with a 403 and a 401. Without one
+//! above, the framework answers with its built-in 403 or 401, also marked
+//! `noindex`. None of the three is a failure: error.rs and global_error.rs
+//! never see them, and nothing is logged. [`redirect()`] and
+//! [`permanent_redirect()`] send the visitor to a `Route` with a 307 or a
+//! 308, as [`Redirect`] does.
 //!
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
@@ -69,8 +80,9 @@ mod suspense;
 pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{
-    App, AppService, Href, IntoHref, Mode, NoRequestContext, NotFound, Platform, Redirect, env,
-    platform,
+    App, AppService, Forbidden, Href, IntoHref, Mode, NoRequestContext, NotFound, Platform,
+    Redirect, Unauthorized, env, forbidden, not_found, permanent_redirect, platform, redirect,
+    unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;

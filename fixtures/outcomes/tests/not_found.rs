@@ -1,5 +1,5 @@
-//! NotFound, from a page or a nested component, directly or through `?`,
-//! renders the built-in 404 in an app with no not_found.rs: the same
+//! NotFound, from a page or a nested component, directly, through `?` or
+//! through `next::not_found()`, renders the built-in 404 in an app with no not_found.rs: the same
 //! standalone document, marked `noindex`, that an unmatched URL gets.
 
 use next_test::{TestApp, TestResponse};
@@ -53,6 +53,18 @@ async fn not_found_through_question_mark_from_a_helper_is_the_built_in_404() {
     assert_eq!(app.get("/posts/hello").await.status(), 200);
 
     let res = app.get("/posts/nope").await;
+
+    assert_built_in_404(&app, &res).await;
+}
+
+#[next_test::test]
+async fn ok_or_else_with_the_not_found_helper_is_the_built_in_404() {
+    let app = next_test::app!();
+    let found = app.get("/notes/first").await;
+    assert_eq!(found.status(), 200, "{}", found.text());
+    assert_eq!(found.html().select("h1").text(), "The first note");
+
+    let res = app.get("/notes/nope").await;
 
     assert_built_in_404(&app, &res).await;
 }

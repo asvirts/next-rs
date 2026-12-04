@@ -1,5 +1,5 @@
-//! The framework's built-in responses: documents, the 404 and 500 pages,
-//! redirects and 405.
+//! The framework's built-in responses: documents, the 404, 403, 401 and 500
+//! pages, redirects and 405.
 
 use http::{Response, StatusCode, header};
 use next_view::Html;
@@ -12,10 +12,16 @@ pub(crate) const PAGE_METHODS: &str = "GET, HEAD";
 /// Keeps search engines from indexing a page that answers with it.
 pub(crate) const NOINDEX: &str = r#"<meta name="robots" content="noindex">"#;
 
-/// Whether a page that answers `status` shows an outcome's Route file, such
-/// as not_found.rs, rather than real content, so it's marked [`NOINDEX`].
+/// Whether a page that answers `status` shows an outcome's Route file
+/// (not_found.rs, forbidden.rs or unauthorized.rs) rather than real content,
+/// so it's marked [`NOINDEX`].
 pub(crate) fn is_outcome_page(status: StatusCode) -> bool {
-    status == StatusCode::NOT_FOUND
+    [
+        StatusCode::NOT_FOUND,
+        StatusCode::FORBIDDEN,
+        StatusCode::UNAUTHORIZED,
+    ]
+    .contains(&status)
 }
 
 /// A complete HTML document.
@@ -50,13 +56,38 @@ pub(crate) fn not_found() -> Response<Body> {
 /// app's layouts, so it works even when a layout is what's broken. Like every
 /// not-found page, it's marked `noindex`.
 pub(crate) fn not_found_document() -> Html {
+    outcome_document(StatusCode::NOT_FOUND, "This page could not be found")
+}
+
+/// The built-in 403 document, for Forbidden no forbidden.rs caught. Like the
+/// built-in 404, it's standalone and marked `noindex`.
+pub(crate) fn forbidden_document() -> Html {
+    outcome_document(StatusCode::FORBIDDEN, "This page could not be accessed")
+}
+
+/// The built-in 401 document, for Unauthorized no unauthorized.rs caught.
+/// Like the built-in 404, it's standalone and marked `noindex`.
+pub(crate) fn unauthorized_document() -> Html {
+    outcome_document(
+        StatusCode::UNAUTHORIZED,
+        "You're not authorized to access this page",
+    )
+}
+
+/// A built-in outcome page in Next's form: `status` as its heading and
+/// `message` under it, marked `noindex`.
+fn outcome_document(status: StatusCode, message: &str) -> Html {
+    let status = status.as_str();
     let mut out = Html::new();
-    out.raw(
-        "<!DOCTYPE html><html><head>\
-         <title>404: This page could not be found</title>",
-    );
+    out.raw("<!DOCTYPE html><html><head><title>");
+    out.text(&format!("{status}: {message}"));
+    out.raw("</title>");
     out.raw(NOINDEX);
-    out.raw("</head><body><h1>404</h1><p>This page could not be found.</p></body></html>");
+    out.raw("</head><body><h1>");
+    out.text(status);
+    out.raw("</h1><p>");
+    out.text(&format!("{message}."));
+    out.raw("</p></body></html>");
     out
 }
 

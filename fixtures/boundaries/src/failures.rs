@@ -1,5 +1,6 @@
-//! The fixture's own error type, a component that fails, and futures that
-//! make a page or an error.rs wait.
+//! The fixture's own error type, a component that fails, futures that
+//! make a page or an error.rs wait, and who the visitor is: never staff,
+//! never signed in.
 
 use std::future::Future;
 use std::task::Poll;
@@ -65,4 +66,14 @@ pub fn yield_now() -> impl Future<Output = ()> + Send {
             Poll::Pending
         }
     })
+}
+
+/// Whether the visitor is staff. No one is.
+pub fn is_staff() -> bool {
+    false
+}
+
+/// The signed-in visitor's name. No one is ever signed in.
+pub fn session() -> Option<&'static str> {
+    None
 }

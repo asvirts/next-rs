@@ -13,13 +13,15 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 6] = [
+const ROUTE_FILES: [&str; 8] = [
     "error",
+    "forbidden",
     "global_error",
     "layout",
     "loading",
     "not_found",
     "page",
+    "unauthorized",
 ];
 
 /// The Route files whose fn may take its Segment's `Params`.
@@ -119,8 +121,9 @@ impl Page {
 ///
 /// The nesting copies Next's. From the outside in: the Segment's layout,
 /// then its Error boundary (`error.rs`), then its loading
-/// Suspense boundary (`loading.rs`), then its not-found boundary
-/// (`not_found.rs`), then the page or the next Segment's region.
+/// Suspense boundary (`loading.rs`), then its unauthorized, forbidden and
+/// not-found boundaries (`unauthorized.rs`, `forbidden.rs`, `not_found.rs`),
+/// then the page or the next Segment's region.
 #[derive(Clone)]
 struct Region {
     /// The module path of the folder.
@@ -135,6 +138,10 @@ struct Region {
     loading: bool,
     /// Whether it has a `not_found.rs`.
     not_found: bool,
+    /// Whether it has a `forbidden.rs`.
+    forbidden: bool,
+    /// Whether it has an `unauthorized.rs`.
+    unauthorized: bool,
 }
 
 pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, String> {
@@ -310,7 +317,13 @@ fn collect_pages(
 
     let mut regions = regions.to_vec();
     let region = Region::new(folder, module, params(&segments).count());
-    if region.layout || region.error || region.loading || region.not_found {
+    if region.layout
+        || region.error
+        || region.loading
+        || region.not_found
+        || region.forbidden
+        || region.unauthorized
+    {
         regions.push(region);
     }
     let has_root_layout = regions.iter().any(|r| r.layout);
@@ -319,6 +332,8 @@ fn collect_pages(
         ("error", "error page"),
         ("loading", "loading state"),
         ("not_found", "not-found page"),
+        ("forbidden", "forbidden page"),
+        ("unauthorized", "unauthorized page"),
     ] {
         if let Some(file) = folder.file(stem)
             && !has_root_layout
@@ -378,6 +393,8 @@ impl Region {
             error: folder.file("error").is_some(),
             loading: folder.file("loading").is_some(),
             not_found: folder.file("not_found").is_some(),
+            forbidden: folder.file("forbidden").is_some(),
+            unauthorized: folder.file("unauthorized").is_some(),
         }
     }
 
@@ -392,6 +409,19 @@ impl Region {
             calls.push(format!(
                 "::next::server::__private::not_found_boundary(\
                  || {folder}::__next_not_found::call({folder}::not_found::not_found), children)"
+            ));
+        }
+        if self.forbidden {
+            calls.push(format!(
+                "::next::server::__private::forbidden_boundary(\
+                 || {folder}::__next_forbidden::call({folder}::forbidden::forbidden), children)"
+            ));
+        }
+        if self.unauthorized {
+            calls.push(format!(
+                "::next::server::__private::unauthorized_boundary(\
+                 || {folder}::__next_unauthorized::call({folder}::unauthorized::unauthorized), \
+                 children)"
             ));
         }
         if self.loading && loading {
