@@ -1,0 +1,13 @@
+---
+source: fixtures/rsx/tests/components.rs
+expression: doc
+---
+<section class="card" data-level="2">
+  <h2>Todos</h2>
+  <p class="subtitle">today</p>
+  <p class="count">2</p>
+  <p class="tags">a,b</p>
+  <div class="body">
+    <span class="badge">new</span>
+  </div>
+</section>

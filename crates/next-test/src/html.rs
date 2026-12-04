@@ -13,9 +13,16 @@ use scraper::{ElementRef, Html, Node, Selector};
 /// differ only in whitespace between and around text, or in attribute order,
 /// display the same. Text inside `pre`, `textarea`, `script` and `style`,
 /// where whitespace matters, is kept as it is.
+///
+/// A document [`next_test::render`](crate::render) made from a view that
+/// isn't a whole document is that view's markup alone: it has no `html`,
+/// `head` or `body` around it, and displays without them.
 #[derive(Debug, Clone)]
 pub struct Document {
     html: Html,
+    /// Whether `html` is a fragment, whose nodes sit in an `html` element
+    /// the parser added.
+    fragment: bool,
 }
 
 impl Document {
@@ -23,6 +30,22 @@ impl Document {
     pub fn parse(source: &str) -> Self {
         Self {
             html: Html::parse_document(source),
+            fragment: false,
+        }
+    }
+
+    /// Parses `source`, a view's markup: as a whole document if it starts
+    /// with a doctype or an `html` element, and otherwise as a fragment of a
+    /// `body`.
+    pub(crate) fn parse_view(source: &str) -> Self {
+        let start: String = source.trim_start().chars().take(9).collect();
+        let start = start.to_ascii_lowercase();
+        if start.starts_with("<!doctype") || start.starts_with("<html") {
+            return Self::parse(source);
+        }
+        Self {
+            html: Html::parse_fragment(source),
+            fragment: true,
         }
     }
 
@@ -31,19 +54,35 @@ impl Document {
     pub fn select(&self, selector: &str) -> Selection<'_> {
         let parsed = Selector::parse(selector)
             .unwrap_or_else(|e| panic!("invalid selector `{selector}`: {e}"));
+        // A fragment's `html` element is the parser's, not the view's.
+        let wrapper = self
+            .fragment
+            .then(|| self.html.tree.root().first_child())
+            .flatten()
+            .map(|node| node.id());
         Selection {
-            elements: self.html.select(&parsed).collect(),
+            elements: self
+                .html
+                .select(&parsed)
+                .filter(|element| Some(element.id()) != wrapper)
+                .collect(),
         }
     }
 }
 
 impl fmt::Display for Document {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.html
-            .tree
-            .root()
-            .children()
-            .try_for_each(|node| write_node(f, node, 0))
+        let root = self.html.tree.root();
+        let mut nodes = root.children();
+        if self.fragment {
+            // The fragment's own nodes, without the `html` element around
+            // them.
+            nodes = root
+                .first_child()
+                .expect("a parsed fragment has an `html` element")
+                .children();
+        }
+        nodes.try_for_each(|node| write_node(f, node, 0))
     }
 }
 

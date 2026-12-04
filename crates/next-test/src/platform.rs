@@ -80,6 +80,22 @@ impl TestClock {
         woken.into_iter().for_each(Waker::wake);
     }
 
+    /// Moves the clock forward to the earliest deadline of the sleeps still
+    /// waiting, and wakes the sleeps it reaches. Returns `false`, and leaves
+    /// the clock where it is, if no sleep is waiting.
+    pub(crate) fn advance_to_next_sleep(&self) -> bool {
+        let wait = {
+            let state = self.lock();
+            let Some(deadline) = state.sleepers.values().map(|(deadline, _)| *deadline).min()
+            else {
+                return false;
+            };
+            deadline.duration_since(state.now).unwrap_or_default()
+        };
+        self.advance(wait);
+        true
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
