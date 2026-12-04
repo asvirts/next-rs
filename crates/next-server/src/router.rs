@@ -85,8 +85,9 @@ async fn respond(
 /// this one future, with no spawning, and the document comes out in order.
 ///
 /// The response is committed once the Shell is ready: everything outside the
-/// Suspense boundaries whose content hasn't finished. If none is pending,
-/// the whole document is one chunk. Otherwise the Shell goes first, with
+/// Suspense boundaries whose content hasn't finished, with each Error
+/// boundary in it that caught a failure showing its error.rs, which makes it
+/// a 500. If no boundary is pending, the whole document is one chunk. Otherwise the Shell goes first, with
 /// those boundaries' fallbacks, and the body renders the rest as it's
 /// polled, sending each boundary's content as it finishes.
 async fn render(page: Page, mode: Mode) -> Response<Body> {
@@ -100,23 +101,26 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
         .await
         .into_parts();
     // A page, layout or component that returned `Err` outside a pending
-    // boundary failed the whole page.
-    let status = match out.take_failure() {
-        None => StatusCode::OK,
+    // boundary, and that no Error boundary caught, failed the whole page.
+    let (status, pending) = match out.take_failure() {
+        // An Error boundary in the Shell that caught a failure shows its
+        // error.rs inside the layouts above it, as a 500.
+        None if out.caught_failure() => (StatusCode::INTERNAL_SERVER_ERROR, pending),
+        None => (StatusCode::OK, pending),
         // Unless it returned NotFound or a Redirect (ADR-0006).
         Some(error) => match outcome::of(error) {
             Outcome::Redirect(target) => return responses::redirect_to(&target),
             Outcome::NotFound => {
                 out = responses::not_found_document();
-                StatusCode::NOT_FOUND
+                (StatusCode::NOT_FOUND, Pending::default())
             }
             Outcome::Failure(error) => {
                 out = failure::server_error(&error, mode);
-                StatusCode::INTERNAL_SERVER_ERROR
+                (StatusCode::INTERNAL_SERVER_ERROR, Pending::default())
             }
         },
     };
-    if status != StatusCode::OK || pending.is_empty() {
+    if pending.is_empty() {
         // The dev script reloads an error page too, once the fix is built.
         if mode == Mode::Development {
             out.insert_at_body_end(&dev::script_tag());
@@ -131,12 +135,15 @@ async fn render(page: Page, mode: Mode) -> Response<Body> {
         tail.insert_str(0, &dev::script_tag());
     }
     let ctx = context::current().expect("a page renders inside a request");
-    responses::streamed_document(Body::stream(Streamed {
-        ctx,
-        shell: Some(shell),
-        pending,
-        tail: Some(tail),
-    }))
+    responses::streamed_document(
+        status,
+        Body::stream(Streamed {
+            ctx,
+            shell: Some(shell),
+            pending,
+            tail: Some(tail),
+        }),
+    )
 }
 
 /// A streamed document's body: the Shell, each pending boundary's content as

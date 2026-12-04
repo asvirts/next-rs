@@ -105,6 +105,12 @@ pub(crate) enum Outcome {
     Failure(Error),
 }
 
+/// Whether `error` is a failure, rather than NotFound or a Redirect, which
+/// Error boundaries let past.
+pub(crate) fn is_failure(error: &Error) -> bool {
+    !error.is::<Redirect>() && !error.is::<NotFound>()
+}
+
 /// Pulls NotFound and Redirect out of `error` before it's treated as a
 /// failure.
 pub(crate) fn of(error: Error) -> Outcome {

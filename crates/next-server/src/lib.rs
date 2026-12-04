@@ -38,8 +38,12 @@ pub use service::{App, AppService, Mode, ResponseFuture};
 pub mod __private {
     pub use crate::route::{href, segments, write_path};
     pub use crate::route_files::{
-        LayoutFn, LoadingFn, PageFn, WithParams, WithoutParams, loading_boundary,
+        AsyncErrorFn, ErrorFn, LayoutFn, LoadingFn, PageFn, SyncErrorFn, WithParams, WithoutParams,
+        error_boundary, loading_boundary,
     };
-    pub use crate::{__layout_fn as layout_fn, __loading_fn as loading_fn, __page_fn as page_fn};
-    pub use next_view::{AnyView, Children};
+    pub use crate::{
+        __error_fn as error_fn, __layout_fn as layout_fn, __loading_fn as loading_fn,
+        __page_fn as page_fn,
+    };
+    pub use next_view::{AnyView, Children, Error};
 }

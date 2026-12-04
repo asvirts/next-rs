@@ -33,12 +33,19 @@ fn log(error: &Error, message: &str) -> String {
     digest
 }
 
+/// Logs `error`, which an Error boundary caught, through `tracing` next to
+/// its digest: what its error.rs shows as `{error}` in production.
+pub(crate) fn caught(error: &Error) {
+    log(error, "an Error boundary caught a failure");
+}
+
 /// Logs an error a Suspense boundary's content failed with after the Shell
 /// was sent, when the status could no longer change. The boundary keeps its
 /// fallback.
 //
-// An interim: the content's NotFound, Redirect and error.rs handling after
-// the commit come with error boundaries.
+// An interim: an Error boundary inside the content catches its failures
+// before it's sent, but an outcome that reaches the boundary's own region
+// after the commit is handled in the browser later (#75).
 pub(crate) fn boundary_failed(error: Error) {
     match outcome::of(error) {
         Outcome::NotFound => {
