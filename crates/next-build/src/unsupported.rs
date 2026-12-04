@@ -14,10 +14,7 @@ const LATER_ROUTE_FILES: &[(&str, &str)] = &[
 ];
 
 /// Files beside `app/` that later milestones read, with what they're for.
-const LATER_FILES_BESIDE_APP: &[(&str, &str)] = &[
-    ("middleware.rs", "middleware"),
-    ("instrumentation.rs", "instrumentation"),
-];
+const LATER_FILES_BESIDE_APP: &[(&str, &str)] = &[("instrumentation.rs", "instrumentation")];
 
 /// Checks the `app/` tree at `root`, and the folder it sits in, for Route
 /// files and folders next.rs doesn't support. Every one found is reported,
