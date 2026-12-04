@@ -104,6 +104,10 @@ _Avoid_: 401 error, unauthenticated, login required
 The outcome a page, layout or component returns, as `Err(next::redirect(Route::About))`, `Err(Redirect::to(Route::About).into())` or through `?`, to send the visitor to another Route instead: a 307, or a 308 from `next::permanent_redirect` or `Redirect::permanent`. Like NotFound it is returned as an error but isn't a failure.
 _Avoid_: Redirect error, raw redirect
 
+**Request read**:
+A call that reads the request being answered, such as `next::search_params().await`. It is async, works in any page, layout, component or `metadata` export, and returns `Err(NoRequestContext)` outside a request. Every one goes through the same hook, so that a prerender can treat it as making its region dynamic and say where it was called (ADR-0014).
+_Avoid_: Request API, dynamic API, request accessor
+
 ### Rendering
 
 **Shell**:
