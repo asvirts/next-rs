@@ -13,7 +13,7 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 3] = ["layout", "loading", "page"];
+const ROUTE_FILES: [&str; 4] = ["error", "layout", "loading", "page"];
 
 /// The Route files whose fn may take its Segment's `Params`.
 const TAKES_PARAMS: [&str; 2] = ["layout", "page"];
@@ -111,7 +111,7 @@ impl Page {
 /// around everything below it. Only folders with such a file have one.
 ///
 /// The nesting copies Next's. From the outside in: the Segment's layout,
-/// then its Error boundary (`error.rs`, still to come), then its loading
+/// then its Error boundary (`error.rs`), then its loading
 /// Suspense boundary (`loading.rs`), then its not-found boundaries (still to
 /// come), then the page or the next Segment's region.
 #[derive(Clone)]
@@ -122,6 +122,8 @@ struct Region {
     params: usize,
     /// Whether it has a `layout.rs`.
     layout: bool,
+    /// Whether it has an `error.rs`.
+    error: bool,
     /// Whether it has a `loading.rs`.
     loading: bool,
 }
@@ -231,7 +233,12 @@ fn write_modules(
 fn write_route_file_check(stem: &str, file: &Path, indent: &str, code: &mut String) {
     // Braces are format placeholders in a diagnostic message.
     let file = path_str(file).replace('{', "{{").replace('}', "}}");
-    let message = format!("`{file}` has a `{stem}` fn next.rs can't call");
+    let article = if stem.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    let message = format!("`{file}` has {article} `{stem}` fn next.rs can't call");
     let params = if TAKES_PARAMS.contains(&stem) {
         " super::Params,"
     } else {
@@ -275,17 +282,20 @@ fn collect_pages(
         folder: module.to_vec(),
         params: params(&segments).count(),
         layout: folder.file("layout").is_some(),
+        error: folder.file("error").is_some(),
         loading: folder.file("loading").is_some(),
     };
-    if region.layout || region.loading {
+    if region.layout || region.error || region.loading {
         regions.push(region);
     }
     let has_root_layout = regions.iter().any(|r| r.layout);
     // Every boundary renders inside a complete document, as a page does.
-    if let Some(file) = folder.file("loading")
-        && !has_root_layout
-    {
-        return Err(missing_root_layout(file, "loading state"));
+    for (stem, what) in [("error", "error page"), ("loading", "loading state")] {
+        if let Some(file) = folder.file(stem)
+            && !has_root_layout
+        {
+            return Err(missing_root_layout(file, what));
+        }
     }
     if let Some(file) = folder.file("page") {
         if !has_root_layout {
@@ -538,6 +548,13 @@ fn write_app(pages: &[Page], code: &mut String) {
                      {folder}::__next_loading::call({folder}::loading::loading), children)"
                 ));
             }
+            if region.error {
+                calls.push(format!(
+                    "::next::server::__private::error_boundary(\
+                     |__error| {folder}::__next_error::call({folder}::error::error, __error), \
+                     children)"
+                ));
+            }
             if region.layout {
                 let layout_params =
                     params_value(&folder, page.params().take(region.params).map(clone));
@@ -570,8 +587,9 @@ fn write_app(pages: &[Page], code: &mut String) {
          ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
          }})\n}}\n\n\
          /// Starts a page, then its Segments' regions from the innermost out: each\n\
-         /// loading boundary and layout wraps the `Children` of the one before, and\n\
-         /// each layout is given its Segment's `Params`. They all run concurrently.\n\
+         /// loading boundary, Error boundary and layout wraps the `Children` of the\n\
+         /// one before, and each layout is given its Segment's `Params`. They all run\n\
+         /// concurrently.\n\
          #[cfg(not(next_islands))]\n\
          fn __next_render(route: Route, parts: &mut ::next::view::Render) -> ::next::Children {{\n    \
          match route {{\n{arms}    }}\n}}\n"

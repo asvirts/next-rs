@@ -16,9 +16,17 @@
 //!
 //! A page, layout or component that can fail returns
 //! [`next::Result<impl View>`](Result) and uses `?` on any
-//! `std::error::Error`. An `Err` renders the framework's 500: the full error
-//! in dev and tests, and in production only a digest, with the full error
-//! logged next to it.
+//! `std::error::Error`. An `Err` goes to the nearest Error boundary: the
+//! `error.rs` of the Segment it failed in, or of a Segment above it. That
+//! exports `pub fn error(error: &next::Error) -> impl View` (sync or async,
+//! and it may hold the error across an `.await`), which renders in place of
+//! the Segment's page and everything below it, inside the layouts above, and
+//! the response is a 500. As in Next, a Segment's error.rs sits inside its
+//! own layout, so a failing layout goes to the error.rs above it. It can
+//! [`downcast_ref`](Error::downcast_ref) to the app's own error types, and
+//! `{error}` shows the full error in dev and tests and only a digest in
+//! production, with the full error logged next to it. A failure no error.rs
+//! catches renders the framework's built-in 500.
 //!
 //! Pages, layouts and `#[component]`s can be `async fn`s that `.await` data.
 //! Every layout, the page and every async component in a request run
