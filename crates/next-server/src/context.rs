@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use crate::request::RequestHead;
 use crate::{Mode, Platform};
 
 /// What a request carries ambiently.
@@ -18,6 +19,9 @@ use crate::{Mode, Platform};
 pub(crate) struct RequestContext {
     pub platform: Platform,
     pub mode: Mode,
+    /// The request's head, which Request reads read. `None` when there's a
+    /// Platform but no request, as under [`with_platform`].
+    pub request: Option<RequestHead>,
 }
 
 thread_local! {
@@ -63,7 +67,14 @@ pub fn with_platform<F: Future>(
     mode: Mode,
     fut: F,
 ) -> impl Future<Output = F::Output> {
-    WithContext::new(Arc::new(RequestContext { platform, mode }), fut)
+    WithContext::new(
+        Arc::new(RequestContext {
+            platform,
+            mode,
+            request: None,
+        }),
+        fut,
+    )
 }
 
 /// A future that runs with a request context installed during every poll.

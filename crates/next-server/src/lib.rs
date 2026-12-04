@@ -20,6 +20,8 @@ pub mod metadata;
 mod outcome;
 mod parts;
 mod public;
+mod query;
+mod request;
 mod responses;
 mod route;
 mod route_files;
@@ -36,6 +38,8 @@ pub use outcome::{
     redirect, unauthorized,
 };
 pub use public::file_in_folder;
+pub use query::{Query, QueryError};
+pub use request::search_params;
 pub use route::{Href, IntoHref, IntoPath};
 pub use router::Page;
 pub use service::{App, AppService, Mode, ResponseFuture};

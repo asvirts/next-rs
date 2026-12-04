@@ -9,9 +9,10 @@ use std::task::{Context, Poll};
 use http::{Request, Response};
 use next_view::{AnyView, Error};
 
-use crate::context::{RequestContext, WithContext};
-use crate::router::{self, Page};
 use crate::config::AppConfig;
+use crate::context::{RequestContext, WithContext};
+use crate::request::RequestHead;
+use crate::router::{self, Page};
 use crate::{Body, Platform};
 
 /// How the app is being run. The generated entry crate fixes it, so a
@@ -134,14 +135,21 @@ impl<B> tower_service::Service<Request<B>> for AppService {
 
     fn call(&mut self, req: Request<B>) -> ResponseFuture {
         let app = self.app.clone();
+        // The body isn't read yet: pages answer only GET and HEAD.
+        let (parts, _) = req.into_parts();
+        let method = parts.method.clone();
+        let uri = parts.uri.clone();
         let ctx = Arc::new(RequestContext {
             platform: self.platform.clone(),
             mode: self.mode,
+            request: Some(RequestHead {
+                method: parts.method,
+                uri: parts.uri,
+                headers: parts.headers,
+            }),
         });
         let platform = self.platform.clone();
         let mode = self.mode;
-        let method = req.method().clone();
-        let uri = req.uri().clone();
         Box::pin(WithContext::new(ctx, async move {
             Ok(router::handle(&app, platform.files(), mode, &method, &uri).await)
         }))
