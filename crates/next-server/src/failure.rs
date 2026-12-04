@@ -39,6 +39,12 @@ pub(crate) fn caught(error: &Error) {
     log(error, "an Error boundary caught a failure");
 }
 
+/// Logs `error`, which no Error boundary caught and global_error.rs is about
+/// to render, through `tracing` next to its digest.
+pub(crate) fn caught_by_global_error(error: &Error) {
+    log(error, "global_error.rs caught a failure");
+}
+
 /// Logs an error a Suspense boundary's content failed with after the Shell
 /// was sent, when the status could no longer change. The boundary keeps its
 /// fallback.

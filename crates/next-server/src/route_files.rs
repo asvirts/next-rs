@@ -79,6 +79,23 @@ macro_rules! __error_fn_diagnostic {
     };
 }
 
+/// [`__page_fn_diagnostic!`] for global error fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __global_error_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `global_error` fn has the wrong signature",
+            note = "a global_error.rs exports `pub fn global_error(error: &next::Error) -> impl View`, which may be an `async fn`",
+            note = "it replaces the root layout, so its view renders `html` and `body` itself",
+            note = "it borrows the error, and may hold it across an `.await`; it takes no `Params`, as in Next",
+            note = "a global error page that can fail returns `next::Result<impl View>` instead"
+        )]
+        $item
+    };
+}
+
 /// Marks the impl for a fn that takes no `Params`.
 #[doc(hidden)]
 pub struct WithoutParams;
@@ -388,6 +405,34 @@ macro_rules! __error_fn {
                 caught: $crate::__private::Error,
             ) -> $crate::__private::AnyView {
                 $crate::__private::ErrorFn::call(error, caught)
+            }
+        }
+    };
+}
+
+/// [`__error_fn!`] for the app's last-resort error page: declares the module
+/// `$name` with a `call` fn that calls a `global_error` fn through
+/// [`ErrorFn`], under a trait whose `on_unimplemented` message is
+/// `$message`. It takes what an `error` fn takes.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __global_error_fn {
+    ($name:ident, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__global_error_fn_diagnostic! {
+                $message,
+                pub trait GlobalErrorPage<A>: $crate::__private::ErrorFn<A> {}
+            }
+
+            impl<F: $crate::__private::ErrorFn<A>, A> GlobalErrorPage<A> for F {}
+
+            /// Calls `global_error` with the error it handles.
+            pub fn call<F: GlobalErrorPage<A>, A>(
+                global_error: F,
+                caught: $crate::__private::Error,
+            ) -> $crate::__private::AnyView {
+                $crate::__private::ErrorFn::call(global_error, caught)
             }
         }
     };

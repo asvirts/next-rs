@@ -42,8 +42,8 @@ pub mod __private {
         error_boundary, loading_boundary,
     };
     pub use crate::{
-        __error_fn as error_fn, __layout_fn as layout_fn, __loading_fn as loading_fn,
-        __page_fn as page_fn,
+        __error_fn as error_fn, __global_error_fn as global_error_fn, __layout_fn as layout_fn,
+        __loading_fn as loading_fn, __page_fn as page_fn,
     };
     pub use next_view::{AnyView, Children, Error};
 }
