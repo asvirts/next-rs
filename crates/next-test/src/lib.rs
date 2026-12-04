@@ -221,9 +221,10 @@ impl fmt::Debug for TestAppBuilder {
 /// A response from a [`TestApp`].
 ///
 /// A page that streamed arrives as its Shell, then each Suspense boundary's
-/// content. [`text`](TestResponse::text) and [`html`](TestResponse::html) are
-/// the document a browser ends up with once every boundary is swapped in;
-/// [`shell`](TestResponse::shell) is what arrived first.
+/// content and each Late outcome. [`text`](TestResponse::text) and
+/// [`html`](TestResponse::html) are the document a browser ends up with once
+/// every chunk is applied; [`shell`](TestResponse::shell) is what arrived
+/// first.
 #[derive(Debug, Clone)]
 pub struct TestResponse {
     status: StatusCode,
@@ -279,8 +280,11 @@ impl TestResponse {
     }
 
     /// The final document as text: for a page that streamed, with each
-    /// Suspense boundary's content in place of its fallback. Panics if the
-    /// body isn't UTF-8.
+    /// Suspense boundary's content in place of its fallback, and each Late
+    /// outcome's page in place of the region or body it replaced. A late
+    /// Redirect's meta refresh and script are left at the end of the body,
+    /// as a browser has them until it leaves. Panics if the body isn't
+    /// UTF-8.
     pub fn text(&self) -> &str {
         self.document
             .as_deref()

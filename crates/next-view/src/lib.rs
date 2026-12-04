@@ -18,7 +18,8 @@ pub mod stream;
 pub use error::{__set_redacted, Error, Result};
 use render::Slot;
 pub use render::{
-    AsyncView, Awaited, Handler, IntoView, Pending, Ready, Render, Shell, catch_boundary, suspense,
+    AsyncView, Awaited, Chunk, Handler, IntoView, Pending, Ready, Render, Shell, catch_boundary,
+    suspense,
 };
 
 /// The buffer a page is rendered into.
@@ -91,6 +92,12 @@ impl Html {
     /// at the end if nothing closed a `body`.
     pub fn insert_at_body_end(&mut self, markup: &str) {
         self.insert(self.body_end, markup);
+    }
+
+    /// Inserts framework markup at `at`, a place in the markup written so
+    /// far, keeping the insertion points on their closing tags.
+    pub(crate) fn insert_raw(&mut self, at: usize, markup: &str) {
+        self.insert(Some(at), markup);
     }
 
     fn insert(&mut self, at: Option<usize>, markup: &str) {

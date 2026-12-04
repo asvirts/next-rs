@@ -2,12 +2,14 @@
 //! routing, the methods a page answers, the app's 404 for unmatched URLs,
 //! and the built-in 404 and 500.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http::{Method, Response, StatusCode, Uri};
-use next_view::{AnyView, Children, Error, Html, Pending, Render, View, ViewFn, stream};
+use next_view::{AnyView, Children, Chunk, Error, Html, Pending, Render, View, ViewFn, stream};
 
 use crate::body::Chunks;
 use crate::context::{self, RequestContext};
@@ -100,7 +102,8 @@ async fn respond(
 /// `global_error`, the app's global_error.rs, or the built-in 500. If no
 /// boundary is pending, the whole document is one chunk. Otherwise the Shell
 /// goes first, with those boundaries' fallbacks, and the body renders the
-/// rest as it's polled, sending each boundary's content as it finishes.
+/// rest as it's polled, sending each boundary's content as it finishes, and
+/// each Late outcome as it happens (see [`Streamed`]).
 async fn render(
     page: Page,
     global_error: Option<fn(Error) -> AnyView>,
@@ -150,6 +153,9 @@ async fn render(
             ctx,
             shell: Some(shell),
             pending,
+            global_error,
+            mode,
+            replacing_body: None,
             tail: Some(tail),
         }),
     )
@@ -191,8 +197,19 @@ async fn uncaught(
         }
         (outcome, _) => outcome,
     };
-    let (status, out) = match outcome {
-        Outcome::Redirect(target) => return Err(responses::redirect_to(&target)),
+    match outcome {
+        Outcome::Redirect(target) => Err(responses::redirect_to(&target)),
+        outcome => {
+            let (status, out) = built_in(outcome, mode);
+            Ok((status, out, Pending::default()))
+        }
+    }
+}
+
+/// The framework's built-in document for `outcome`, which isn't a Redirect,
+/// and its status.
+fn built_in(outcome: Outcome, mode: Mode) -> (StatusCode, Html) {
+    match outcome {
         Outcome::NotFound => (StatusCode::NOT_FOUND, responses::not_found_document()),
         Outcome::Forbidden => (StatusCode::FORBIDDEN, responses::forbidden_document()),
         Outcome::Unauthorized => (StatusCode::UNAUTHORIZED, responses::unauthorized_document()),
@@ -200,42 +217,107 @@ async fn uncaught(
             StatusCode::INTERNAL_SERVER_ERROR,
             failure::server_error(&error, mode),
         ),
-    };
-    Ok((status, out, Pending::default()))
+        Outcome::Redirect(_) => unreachable!("a Redirect has no document"),
+    }
 }
 
 /// A streamed document's body: the Shell, each pending boundary's content as
 /// it finishes, then the end of the document. The request context is
 /// installed while the boundaries render, as it was for the request future.
+///
+/// The status went with the Shell, so a Late outcome is sent as a chunk the
+/// browser applies. One a boundary caught replaces that boundary's region,
+/// marked `noindex` for NotFound, Forbidden and Unauthorized. One that
+/// reaches the root replaces the contents of `body`, keeping the head:
+/// `global_error`'s page for a failure, or the built-in 404, 403, 401 or 500.
+/// A Redirect sends the browser to its target. Either way, nothing else is
+/// left to come but the end of the document.
 struct Streamed {
     ctx: Arc<RequestContext>,
     shell: Option<String>,
     pending: Pending,
+    global_error: Option<fn(Error) -> AnyView>,
+    mode: Mode,
+    /// global_error.rs's document, rendering after a Late failure reached
+    /// the root. In a mutex only so that the body is `Sync`.
+    replacing_body: Option<Mutex<BoxFuture<(Html, Pending)>>>,
     tail: Option<String>,
 }
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 impl Chunks for Streamed {
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
         if let Some(shell) = self.shell.take() {
             return Poll::Ready(Some(shell.into()));
         }
+        let _context = context::enter(&self.ctx);
         loop {
-            let next = {
-                let _context = context::enter(&self.ctx);
-                std::task::ready!(self.pending.poll_next(cx))
-            };
-            let Some((id, mut content)) = next else {
-                return Poll::Ready(self.tail.take().map(Into::into));
-            };
-            // The status is sent: a failed boundary keeps its fallback.
-            if let Some(error) = content.take_failure() {
-                failure::boundary_failed(error);
-                continue;
+            if let Some(document) = &mut self.replacing_body {
+                let document = document.get_mut().unwrap_or_else(|e| e.into_inner());
+                let (mut out, pending) = std::task::ready!(document.as_mut().poll(cx));
+                self.replacing_body = None;
+                let chunk = match out.take_failure() {
+                    None => {
+                        // Its own Suspense boundaries stream in after it.
+                        self.pending = pending;
+                        body_chunk(false, out)
+                    }
+                    // Its own failure goes on, as before the commit.
+                    Some(error) => self.uncaught(outcome::of(error)),
+                };
+                return Poll::Ready(Some(chunk.into()));
             }
-            let chunk = stream::content_chunk(id, content.as_str());
+            let chunk = match std::task::ready!(self.pending.poll_next(cx)) {
+                None => return Poll::Ready(self.tail.take().map(Into::into)),
+                Some(Chunk::Content { id, html }) => stream::content_chunk(id, html.as_str()),
+                Some(Chunk::Caught { id, status, html }) => {
+                    let status =
+                        StatusCode::from_u16(status).expect("boundaries have valid statuses");
+                    stream::region_chunk(id, responses::is_outcome_page(status), html.as_str())
+                }
+                Some(Chunk::Uncaught(error)) => {
+                    let outcome = match (outcome::of(error), self.global_error) {
+                        (Outcome::Failure(error), Some(global_error)) => {
+                            failure::caught_by_global_error(&error);
+                            self.replacing_body = Some(Mutex::new(Box::pin(document(
+                                Render::new(),
+                                global_error(error),
+                            ))));
+                            continue;
+                        }
+                        (outcome, _) => outcome,
+                    };
+                    self.uncaught(outcome)
+                }
+            };
             return Poll::Ready(Some(chunk.into()));
         }
     }
+}
+
+impl Streamed {
+    /// The chunk for a Late `outcome` that reached the root and that
+    /// global_error.rs doesn't render: a Redirect's, or the built-in
+    /// document's body in place of the page's.
+    fn uncaught(&mut self, outcome: Outcome) -> String {
+        self.pending = Pending::default();
+        match outcome {
+            Outcome::Redirect(target) => stream::redirect_chunk(&target.location().to_string()),
+            outcome => {
+                let (status, out) = built_in(outcome, self.mode);
+                body_chunk(responses::is_outcome_page(status), out)
+            }
+        }
+    }
+}
+
+/// The chunk that puts the contents of `document`'s `body` in place of the
+/// page's.
+fn body_chunk(noindex: bool, document: Html) -> String {
+    let document = document.into_string();
+    let body = stream::body_contents(&document).unwrap_or(&document);
+    stream::body_chunk(noindex, body)
 }
 
 /// Where a path that ends in `/` redirects to: the same path and query
