@@ -112,7 +112,10 @@ fn a_star_param_matches_zero_or_more_segments_and_a_plus_param_one_or_more() {
 
 #[test]
 fn a_pattern_displays_as_written() {
-    assert_eq!(pattern("/dashboard/:path*").to_string(), "/dashboard/:path*");
+    assert_eq!(
+        pattern("/dashboard/:path*").to_string(),
+        "/dashboard/:path*"
+    );
     assert_eq!(pattern("/").as_str(), "/");
 }
 

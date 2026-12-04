@@ -99,7 +99,9 @@ impl Captures {
     /// Every param that matched something, with what it captured, in the
     /// pattern's order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Capture)> {
-        self.0.iter().map(|(name, capture)| (name.as_str(), capture))
+        self.0
+            .iter()
+            .map(|(name, capture)| (name.as_str(), capture))
     }
 
     /// Whether no param matched anything.
