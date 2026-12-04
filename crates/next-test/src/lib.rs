@@ -114,7 +114,10 @@ impl TestApp {
     /// once its whole body has arrived. [`request::get`] and the other
     /// methods' fns build one:
     /// `app.request(next_test::request::get("/").cookie("theme", "dark").build())`.
-    pub async fn request<B>(&self, req: Request<B>) -> TestResponse {
+    ///
+    /// Its body is anything that converts into a `next::Body`: bytes, a
+    /// string, `()`, or a `next::Body` itself, such as one that streams.
+    pub async fn request<B: Into<next_server::Body>>(&self, req: Request<B>) -> TestResponse {
         let mut res = self.open(req).await;
         let mut frames = Vec::new();
         while let Some(frame) = res.frame().await {
@@ -127,9 +130,9 @@ impl TestApp {
     /// soon as its head is ready, with its body still to come frame by frame.
     // Hidden: for tests that watch a page stream, frame by frame.
     #[doc(hidden)]
-    pub async fn open<B>(&self, req: Request<B>) -> StreamingResponse {
+    pub async fn open<B: Into<next_server::Body>>(&self, req: Request<B>) -> StreamingResponse {
         let mut service = self.service.clone();
-        let res = match service.call(req).await {
+        let res = match service.call(req.map(Into::into)).await {
             Ok(res) => res,
             Err(never) => match never {},
         };

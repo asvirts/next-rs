@@ -357,6 +357,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-handlers"
+version = "0.0.0"
+dependencies = [
+ "futures-core",
+ "next",
+ "next-build",
+ "next-test",
+ "serde",
+]
+
+[[package]]
 name = "fixture-late"
 version = "0.0.0"
 dependencies = [
@@ -861,10 +872,13 @@ version = "0.0.1"
 dependencies = [
  "bytes",
  "cookie",
+ "futures-core",
  "http",
  "http-body",
  "next-view",
  "serde",
+ "serde_json",
+ "serde_urlencoded",
  "tempfile",
  "tower-service",
  "tracing",

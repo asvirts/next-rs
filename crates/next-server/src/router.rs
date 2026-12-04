@@ -1,6 +1,6 @@
-//! The request pipeline: the trailing-slash redirect, `public/` files, page
-//! routing, the methods a page answers, the app's 404 for unmatched URLs,
-//! and the built-in 404 and 500.
+//! The request pipeline: the trailing-slash redirect, `public/` files,
+//! routing to pages and route handlers, the methods a page answers, the app's
+//! 404 for unmatched URLs, and the built-in 404 and 500.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -13,9 +13,20 @@ use next_view::{AnyView, Children, Chunk, Error, Html, Pending, Render, View, Vi
 
 use crate::body::Chunks;
 use crate::context::{self, RequestContext};
+use crate::handler::{self, Request, RouteHandler};
 use crate::outcome::{self, Outcome};
 use crate::parts::Parts;
 use crate::{App, Body, Files, Mode, dev, failure, metadata, public, responses};
+
+/// What the router matched a URL to: a page or a route handler, matched
+/// together in Next's order. The generated matcher returns one.
+#[derive(Debug)]
+pub enum Matched {
+    /// A page, which renders a document.
+    Page(Page),
+    /// A route handler, which answers raw HTTP.
+    RouteHandler(RouteHandler),
+}
 
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
@@ -42,18 +53,20 @@ impl std::fmt::Debug for Page {
 }
 
 /// Answers one request, in Next's order: the trailing-slash 308, then the
-/// `public/` files (Next's filesystem step), then the pages, then the app's
-/// 404 (the root not_found.rs inside the root layout) or the built-in one.
-/// Middleware slots in before the files later. A HEAD gets the response a GET
-/// would, without the body.
+/// `public/` files (Next's filesystem step), then `matched`, the page or
+/// route handler its URL matched, then the app's 404 (the root not_found.rs
+/// inside the root layout) or the built-in one. Middleware slots in before
+/// the files later. A HEAD gets the response a GET would, without the body.
 pub(crate) async fn handle(
     app: &App,
     files: &dyn Files,
     mode: Mode,
-    method: &Method,
-    uri: &Uri,
+    req: Request,
+    matched: Option<Matched>,
 ) -> Response<Body> {
-    let mut res = respond(app, files, mode, method, uri).await;
+    let method = req.method().clone();
+    let uri = req.uri().clone();
+    let mut res = respond(app, files, mode, &method, &uri, req, matched).await;
     if method == Method::HEAD {
         *res.body_mut() = Body::empty();
     }
@@ -66,29 +79,38 @@ async fn respond(
     mode: Mode,
     method: &Method,
     uri: &Uri,
+    req: Request,
+    matched: Option<Matched>,
 ) -> Response<Body> {
     let trailing_slash = app.config().trailing_slash;
     if let Some(location) = trailing_slash_redirect(uri, trailing_slash) {
         return responses::permanent_redirect(&location);
     }
-    // Files answer only GET and HEAD; other methods go on to the pages. With
-    // `trailing_slash`, a file without a `.` in its name is asked for with a
-    // slash after it.
+    // With `trailing_slash`, a file without a `.` in its name is asked for
+    // with a slash after it.
     let file = match uri.path().strip_suffix('/') {
         Some(file) if trailing_slash && !file.is_empty() => file,
         _ => uri.path(),
     };
-    if (method == Method::GET || method == Method::HEAD)
-        && let Some(res) = public::serve(files, file).await
-    {
-        return res;
-    }
-    let Some(page) = app.find(uri.path()) else {
-        // Whatever the method, as in Next: there's no page to answer it.
-        return match app.unmatched() {
-            Some(page) => render(page, app.global_error(), mode).await,
-            None => responses::not_found(),
+    if let Some(res) = public::serve(files, file).await {
+        // Files answer only GET and HEAD, as in Next; no page or route
+        // handler can share a file's URL (the build checks).
+        return if method == Method::GET || method == Method::HEAD {
+            res
+        } else {
+            responses::method_not_allowed()
         };
+    }
+    let page = match matched {
+        Some(Matched::Page(page)) => page,
+        Some(Matched::RouteHandler(handler)) => return handler::respond(handler, req).await,
+        // Whatever the method, as in Next: there's no page to answer it.
+        None => {
+            return match app.unmatched() {
+                Some(page) => render(page, app.global_error(), mode).await,
+                None => responses::not_found(),
+            };
+        }
     };
     // Server actions will claim POST to the page's URL later (ADR-0007).
     if method != Method::GET && method != Method::HEAD {

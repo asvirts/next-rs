@@ -2,18 +2,26 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use futures_core::Stream;
 use http_body::{Frame, SizeHint};
 
-/// The body of every response the server core produces.
+use crate::context::{self, RequestContext};
+
+/// The body of every response the server core produces, and of the
+/// `http::Response` a route handler returns.
 ///
 /// It's a stream of chunks. Most responses are one chunk, with a known
 /// length. A page with Suspense boundaries still pending when its Shell was
 /// ready streams: the Shell first, then each boundary's content as it
 /// finishes, rendered as the body is polled. Dropping the body drops the
 /// render.
+///
+/// A route handler makes one from a string, bytes or `()` with `.into()`,
+/// or streams one with [`Body::from_stream`].
 #[derive(Default)]
 pub struct Body {
     inner: Inner,
@@ -55,6 +63,97 @@ impl Body {
         Self {
             inner: Inner::Stream(Box::new(chunks)),
         }
+    }
+
+    /// A body that sends each chunk `stream` yields as it's ready, so a long
+    /// export or a model's completion starts arriving at once:
+    ///
+    /// ```ignore
+    /// pub async fn get() -> http::Response<next::Body> {
+    ///     http::Response::new(next::Body::from_stream(lines()))
+    /// }
+    /// ```
+    ///
+    /// The stream is polled as the body is, after the handler has returned,
+    /// with the request's context installed, so `next::env` and the Request
+    /// reads still work inside it. An empty chunk is skipped. Dropping the
+    /// body drops the stream.
+    pub fn from_stream<S>(stream: S) -> Self
+    where
+        S: Stream + Send + 'static,
+        S::Item: Into<Bytes>,
+    {
+        Self::stream(FromStream {
+            ctx: context::current(),
+            stream: Mutex::new(Box::pin(stream)),
+        })
+    }
+}
+
+/// A [`Body::from_stream`]'s stream, with the context of the request that
+/// made it.
+struct FromStream<S> {
+    ctx: Option<Arc<RequestContext>>,
+    /// In a mutex only so that the body is `Sync`.
+    stream: Mutex<Pin<Box<S>>>,
+}
+
+impl<S> Chunks for FromStream<S>
+where
+    S: Stream + Send,
+    S::Item: Into<Bytes>,
+{
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        let _context = self.ctx.as_ref().map(context::enter);
+        let stream = self.stream.get_mut().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match std::task::ready!(stream.as_mut().poll_next(cx)) {
+                None => return Poll::Ready(None),
+                Some(chunk) => {
+                    let chunk = chunk.into();
+                    if !chunk.is_empty() {
+                        return Poll::Ready(Some(chunk));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl From<Bytes> for Body {
+    fn from(bytes: Bytes) -> Self {
+        Self::full(bytes)
+    }
+}
+
+impl From<Vec<u8>> for Body {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::full(bytes)
+    }
+}
+
+impl From<&'static [u8]> for Body {
+    fn from(bytes: &'static [u8]) -> Self {
+        Self::full(bytes)
+    }
+}
+
+impl From<String> for Body {
+    fn from(text: String) -> Self {
+        Self::full(text)
+    }
+}
+
+impl From<&'static str> for Body {
+    fn from(text: &'static str) -> Self {
+        Self::full(text)
+    }
+}
+
+/// An empty body, for a response such as a 204.
+impl From<()> for Body {
+    fn from((): ()) -> Self {
+        Self::empty()
     }
 }
 

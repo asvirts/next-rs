@@ -1,20 +1,42 @@
 //! The server core's contract with the Adapters (ADR-0003): the Service is
-//! `Clone + Send + 'static`, its futures are `Send`, and the core crates
-//! depend on no async runtime, so they can't spawn.
+//! `Clone + Send + 'static` for any request body, its futures are `Send`,
+//! and the core crates depend on no async runtime, so they can't spawn.
 
 use std::process::Command;
 
 use http::Request;
-use next_server::AppService;
+use next_server::{AppService, Body};
 use tower_service::Service;
 
-fn assert_clone_send_static<T: Clone + Send + 'static>() {}
-fn assert_send_static<T: Send + 'static>() {}
+/// Holds when `S` serves requests with a `B` body as every Adapter needs.
+fn assert_service<S, B>()
+where
+    S: Service<Request<B>> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+{
+}
 
 #[test]
 fn the_service_is_clone_send_static_and_its_future_is_send() {
-    assert_clone_send_static::<AppService>();
-    assert_send_static::<<AppService as Service<Request<()>>>::Future>();
+    // The body of a test's request, and a body that, like hyper's, isn't
+    // `Sync` or `Unpin`.
+    assert_service::<AppService, Body>();
+    assert_service::<AppService, NotSyncBody>();
+}
+
+/// A request body that is `Send` and nothing more.
+struct NotSyncBody(std::cell::Cell<()>, std::marker::PhantomPinned);
+
+impl http_body::Body for NotSyncBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>> {
+        std::task::Poll::Ready(None)
+    }
 }
 
 #[test]

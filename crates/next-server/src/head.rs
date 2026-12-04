@@ -92,8 +92,9 @@ impl RequestHead {
 /// middleware can treat each kind its own way.
 ///
 /// Every variant exists now, so that code matching on them won't change as
-/// the framework starts sending each kind. For now every request is a
-/// [`Document`](RequestKind::Document).
+/// the framework starts sending each kind. For now a request whose URL a
+/// route handler matches is a [`RouteHandler`](RequestKind::RouteHandler),
+/// and every other request is a [`Document`](RequestKind::Document).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RequestKind {
     /// A browser loading a page as a whole document.

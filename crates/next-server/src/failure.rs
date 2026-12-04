@@ -19,7 +19,7 @@ pub(crate) fn server_error(error: &Error, mode: Mode) -> Html {
 }
 
 /// Logs `error` through `tracing` next to its digest, and returns the digest.
-fn log(error: &Error, message: &str) -> String {
+pub(crate) fn log(error: &Error, message: &str) -> String {
     let digest = error.digest();
     // The whole chain, as `{error:#}` writes it outside production: the log
     // always has the full error.
