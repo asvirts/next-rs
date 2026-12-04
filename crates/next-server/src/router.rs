@@ -14,20 +14,21 @@ use next_view::{AnyView, Children, Chunk, Error, Html, Pending, Render, View, Vi
 use crate::body::Chunks;
 use crate::context::{self, RequestContext};
 use crate::outcome::{self, Outcome};
-use crate::{App, Body, Files, Mode, dev, failure, public, responses};
+use crate::parts::Parts;
+use crate::{App, Body, Files, Mode, dev, failure, metadata, public, responses};
 
 /// A page the router matched, not yet rendered. The generated
 /// `__next_app()` builds one from a `Route`, with the page's layouts.
 pub struct Page {
-    render: Box<dyn FnOnce(&mut Render) -> Children + Send>,
+    render: Box<dyn FnOnce(&mut Parts) -> Children + Send>,
 }
 
 impl Page {
-    /// A page that `render` starts on a [`Render`]: the page first, then
+    /// A page that `render` starts on [`Parts`]: the page first, then
     /// each Segment's boundaries and layout from the innermost out,
     /// each given the `Children` the one before returned. It returns the root
     /// layout's. Every part runs concurrently from the moment it starts.
-    pub fn new(render: impl FnOnce(&mut Render) -> Children + Send + 'static) -> Self {
+    pub fn new(render: impl FnOnce(&mut Parts) -> Children + Send + 'static) -> Self {
         Self {
             render: Box::new(render),
         }
@@ -91,6 +92,8 @@ async fn respond(
 
 /// Renders the page inside its layouts. They all run concurrently inside
 /// this one future, with no spawning, and the document comes out in order.
+/// So do their `metadata` exports, and the Shell's head carries the tags
+/// for the metadata of what it shows.
 ///
 /// The response is committed once the Shell is ready: everything outside the
 /// Suspense boundaries whose content hasn't finished, with each boundary in
@@ -109,24 +112,26 @@ async fn render(
     global_error: Option<fn(Error) -> AnyView>,
     mode: Mode,
 ) -> Response<Body> {
-    let mut parts = Render::new();
+    let mut parts = Parts::new();
     let root = (page.render)(&mut parts);
+    let (parts, metadata) = parts.into_parts();
     let (mut out, pending) = document(parts, root).await;
     // A page, layout or component that returned `Err` outside a pending
     // boundary, and that no boundary caught, failed the whole page.
     let (status, mut out, pending) = match out.take_failure() {
         // A boundary in the Shell that caught something shows its Route file
         // inside the layouts above it, with that boundary's status.
-        None => match out.caught_status() {
-            Some(status) => {
-                let status = StatusCode::from_u16(status).expect("boundaries have valid statuses");
-                if responses::is_outcome_page(status) {
-                    out.insert_at_head_end(responses::NOINDEX);
-                }
-                (status, out, pending)
-            }
-            None => (StatusCode::OK, out, pending),
-        },
+        None => {
+            let status = out.caught_status().map_or(StatusCode::OK, |status| {
+                StatusCode::from_u16(status).expect("boundaries have valid statuses")
+            });
+            // The metadata of the layouts and page the Shell shows, as the
+            // boundaries in it left them; a boundary's not-found, forbidden
+            // or unauthorized page is marked `noindex`.
+            let noindex = responses::is_outcome_page(status);
+            out.insert_at_head_end(&metadata::head(metadata.in_shell(), noindex));
+            (status, out, pending)
+        }
         Some(error) => match uncaught(error, global_error, mode).await {
             Ok(document) => document,
             Err(redirect) => return redirect,

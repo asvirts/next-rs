@@ -276,6 +276,17 @@ fn write_route_file_check(stem: &str, file: &Path, indent: &str, code: &mut Stri
          {indent}::next::server::__private::{stem}_fn!(__next_{stem},{params} {message:?});"
     )
     .unwrap();
+    // A layout.rs or page.rs may export `metadata` too.
+    if TAKES_PARAMS.contains(&stem) {
+        let message = format!("`{file}` has a `metadata` fn next.rs can't call");
+        writeln!(
+            code,
+            "{indent}#[cfg(not(next_islands))]\n\
+             {indent}::next::server::__private::metadata_fn!(\
+             __next_{stem}_metadata, super::Params, {message:?});"
+        )
+        .unwrap();
+    }
 }
 
 fn collect_pages(
@@ -398,49 +409,53 @@ impl Region {
         }
     }
 
-    /// The calls that wrap `children` in this region, from the inside out,
-    /// each given the `children` the one before returned; `params` are the
-    /// layout's `Params` fields. With `loading` false, the loading boundary
-    /// is left out.
-    fn wrap(&self, params: impl Iterator<Item = String>, loading: bool) -> Vec<String> {
+    /// The calls that start this region's parts on `parts`, from the inside
+    /// out, each given the `children` the one before returned; `params` are
+    /// the layout's `Params` fields. With `loading` false, the loading
+    /// boundary is left out. With `own`, the region is the page's own
+    /// Segment's.
+    fn wrap(&self, params: impl Iterator<Item = String>, loading: bool, own: bool) -> Vec<String> {
         let folder = self.folder.join("::");
         let mut calls = Vec::new();
         if self.not_found {
             calls.push(format!(
-                "::next::server::__private::not_found_boundary(\
+                "parts.not_found_boundary(\
                  || {folder}::__next_not_found::call({folder}::not_found::not_found), children)"
             ));
         }
         if self.forbidden {
             calls.push(format!(
-                "::next::server::__private::forbidden_boundary(\
+                "parts.forbidden_boundary(\
                  || {folder}::__next_forbidden::call({folder}::forbidden::forbidden), children)"
             ));
         }
         if self.unauthorized {
             calls.push(format!(
-                "::next::server::__private::unauthorized_boundary(\
+                "parts.unauthorized_boundary(\
                  || {folder}::__next_unauthorized::call({folder}::unauthorized::unauthorized), \
                  children)"
             ));
         }
         if self.loading && loading {
             calls.push(format!(
-                "::next::server::__private::loading_boundary(\
+                "parts.loading_boundary(\
                  {folder}::__next_loading::call({folder}::loading::loading), children)"
             ));
         }
         if self.error {
             calls.push(format!(
-                "::next::server::__private::error_boundary(\
+                "parts.error_boundary(\
                  |__error| {folder}::__next_error::call({folder}::error::error, __error), \
                  children)"
             ));
         }
         if self.layout {
-            let layout_params = params_value(&folder, params);
+            let params: Vec<String> = params.collect();
+            let layout_params = params_value(&folder, params.iter().cloned());
+            let metadata = metadata(&folder, "layout", params_value(&folder, params.into_iter()));
             calls.push(format!(
-                "{folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children)"
+                "parts.layout({metadata}, {own}, \
+                 {folder}::__next_layout::call({folder}::layout::layout, {layout_params}, children))"
             ));
         }
         calls
@@ -652,13 +667,21 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
     for page in pages {
         let page_folder = folder(&page.module);
         let page_params = params_value(&page_folder, page.params().map(clone));
+        let metadata = metadata(
+            &page_folder,
+            "page",
+            params_value(&page_folder, page.params().map(clone)),
+        );
         let mut calls = vec![format!(
-            "{page_folder}::__next_page::call({page_folder}::page::page, {page_params})"
+            "parts.page({metadata}, \
+             {page_folder}::__next_page::call({page_folder}::page::page, {page_params}))"
         )];
         // Each region wraps the `children` the one below it returned, from
         // the inside out (see `Region`).
         for region in page.regions.iter().rev() {
-            calls.extend(region.wrap(page.params().take(region.params).map(clone), true));
+            let params = page.params().take(region.params).map(clone);
+            let own = region.folder.as_slice() == &page.module[..page.module.len() - 1];
+            calls.extend(region.wrap(params, true, own));
         }
         writeln!(
             arms,
@@ -674,14 +697,14 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
     // there's nothing to wait for, and the 404 must be in the Shell.
     let unmatched = match unmatched {
         Some(root) => {
-            let mut calls = vec!["::next::server::__private::unmatched()".to_owned()];
-            calls.extend(root.wrap(std::iter::empty(), false));
+            let mut calls = vec!["parts.unmatched()".to_owned()];
+            calls.extend(root.wrap(std::iter::empty(), false, false));
             write!(
                 code,
                 "\n/// Starts what an unmatched URL renders: the root not_found.rs inside\n\
                  /// the root layout, with the root Error boundary around it.\n\
                  #[cfg(not(next_islands))]\n\
-                 fn __next_render_unmatched(parts: &mut ::next::view::Render) -> ::next::Children {{\n\
+                 fn __next_render_unmatched(parts: &mut ::next::server::__private::Parts) -> ::next::Children {{\n\
                  {}}}\n",
                 start(&calls, "    ")
             )
@@ -710,25 +733,42 @@ fn write_app(pages: &[Page], unmatched: Option<&Region>, global_error: bool, cod
          /// Starts a page, then its Segments' regions from the innermost out: each\n\
          /// not-found boundary, loading boundary, Error boundary and layout wraps the\n\
          /// `Children` of the one before, and each layout is given its Segment's\n\
-         /// `Params`. They all run concurrently.\n\
+         /// `Params`. They all run concurrently, and so do the page's and layouts'\n\
+         /// `metadata` exports.\n\
          #[cfg(not(next_islands))]\n\
-         fn __next_render(route: Route, parts: &mut ::next::view::Render) -> ::next::Children {{\n    \
+         fn __next_render(route: Route, parts: &mut ::next::server::__private::Parts) -> ::next::Children {{\n    \
          match route {{\n{arms}    }}\n}}\n"
     )
     .unwrap();
 }
 
-/// The statements that start each of `calls` on `parts`, the first innermost,
-/// each given the `children` the one before returned, ending with the
-/// outermost's `Children`. Each line starts with `indent`.
+/// The statements that run each of `calls`, which start a part on `parts`,
+/// the first innermost, each given the `children` the one before returned,
+/// ending with the outermost's `Children`. Each line starts with `indent`.
 fn start(calls: &[String], indent: &str) -> String {
     let (root, inner) = calls.split_last().expect("a page is always started");
     let mut body = String::new();
     for call in inner {
-        writeln!(body, "{indent}let children = parts.start({call});").unwrap();
+        writeln!(body, "{indent}let children = {call};").unwrap();
     }
-    writeln!(body, "{indent}parts.start({root})").unwrap();
+    writeln!(body, "{indent}{root}").unwrap();
     body
+}
+
+/// The call to the `metadata` export of the `stem` Route file in the folder
+/// module `folder`, with its `Params` value `params`: `None` if it has none.
+///
+/// The export is optional, so it's found by block-scoped glob shadowing
+/// (ADR-0004): a glob of the default, `NoMetadata`, in an outer block, then a
+/// glob of the Route file's module in an inner one, whose `pub fn metadata`,
+/// if it has one, shadows the default. The call is outside both blocks, so
+/// nothing the Route file exports can shadow the paths in it.
+fn metadata(folder: &str, stem: &str, params: String) -> String {
+    format!(
+        "{folder}::__next_{stem}_metadata::call({{ \
+         #[allow(unused_imports)] use ::next::server::__private::no_metadata::*; \
+         {{ #[allow(unused_imports)] use {folder}::{stem}::*; metadata }} }}, {params})"
+    )
 }
 
 /// The `Params` value of the folder module `folder`, from its `fields`

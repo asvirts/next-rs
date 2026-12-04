@@ -68,6 +68,22 @@
 //! the Segment's page, and everything below it, until they have finished. As
 //! in Next, it renders inside the Segment's own layout, so the layouts above
 //! and in the Segment are sent at once around it.
+//!
+//! A layout.rs or page.rs may also export `metadata`, which returns the
+//! page's [`Metadata`]: its title, description, robots, canonical URL, Open
+//! Graph and Twitter tags. It's `pub fn metadata() -> Metadata` or
+//! `pub fn metadata(params: Params) -> Metadata`, sync or async, returning
+//! `next::Result<Metadata>` if it can fail. The layouts' and the page's
+//! metadata merge from the root down, as in Next: a layout's title template,
+//! such as `Title::template("%s | Acme", "Acme")`, fills in the titles of the
+//! Segments below it. Every `metadata` runs concurrently with the page and
+//! its layouts, and the Shell waits for all of them, so NotFound from one is
+//! a real 404, a Redirect a real redirect, and a failure goes to the
+//! Segment's error.rs as if the page had failed. The framework writes
+//! `<meta charset>`, the viewport tag and the metadata's tags into the root
+//! layout's `head`. Not-found, forbidden and unauthorized pages get the
+//! metadata of the layouts around them, marked `noindex`, and error pages
+//! that of the layouts around them.
 
 #![warn(missing_docs)]
 
@@ -80,12 +96,20 @@ mod suspense;
 pub use link::Link;
 pub use next_macros::{component, rsx};
 pub use next_server::{
-    App, AppService, Forbidden, Href, IntoHref, Mode, NoRequestContext, NotFound, Platform,
-    Redirect, Unauthorized, env, forbidden, not_found, permanent_redirect, platform, redirect,
-    unauthorized,
+    App, AppService, Forbidden, Href, IntoHref, Metadata, Mode, NoRequestContext, NotFound,
+    Platform, Redirect, Unauthorized, env, forbidden, not_found, permanent_redirect, platform,
+    redirect, unauthorized,
 };
 pub use next_view::{AnyView, Children, Error, Result, View};
 pub use suspense::Suspense;
+
+/// [`Metadata`] and its parts: what a layout's or page's `metadata` export
+/// returns.
+pub mod metadata {
+    pub use next_server::metadata::{
+        Author, Image, Metadata, OpenGraph, Robots, Title, Twitter, TwitterCard,
+    };
+}
 
 /// The HTML writer and view types that `rsx!` expands to.
 pub mod view {

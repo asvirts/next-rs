@@ -359,6 +359,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-metadata"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "next",
+ "next-build",
+ "next-test",
+]
+
+[[package]]
 name = "fixture-outcomes"
 version = "0.0.0"
 dependencies = [
