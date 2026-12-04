@@ -14,5 +14,8 @@ next-macros.workspace = true
 next-server.workspace = true
 next-view.workspace = true
 scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tower-service.workspace = true
