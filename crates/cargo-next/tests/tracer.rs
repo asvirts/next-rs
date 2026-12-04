@@ -33,10 +33,16 @@ fn new_then_test_then_dev_serves_the_home_page() {
         "app/layout.rs",
         "app/page.rs",
         "tests/home.rs",
+        "next.toml",
         ".gitignore",
     ] {
         assert!(app.join(file).is_file(), "missing {file}");
     }
+    // The App config names its Adapter, and lets coding agents draft
+    // reports about next.rs (ADR-0011).
+    let config = next_config::load(&app).unwrap();
+    assert_eq!(config.adapter.name, next_config::Adapter::Hyper);
+    assert!(config.agent_feedback);
     // Local .env files hold secrets, so git ignores them, as in a new Next
     // app.
     let gitignore = std::fs::read_to_string(app.join(".gitignore")).unwrap();

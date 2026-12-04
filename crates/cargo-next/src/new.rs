@@ -31,6 +31,10 @@ const SKELETON: &[(&str, &str)] = &[
         include_str!("../templates/skeleton/tests/home.rs.tmpl"),
     ),
     (
+        "next.toml",
+        include_str!("../templates/skeleton/next.toml.tmpl"),
+    ),
+    (
         ".gitignore",
         include_str!("../templates/skeleton/gitignore.tmpl"),
     ),
