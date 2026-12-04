@@ -27,7 +27,10 @@ pub use body::Body;
 pub use capability::{BoxFuture, Clock, Env, Files, NoFiles, Platform, PlatformBuilder};
 pub use context::{NoRequestContext, env, platform, with_platform};
 pub use manifest::Manifest;
-pub use outcome::{NotFound, Redirect};
+pub use outcome::{
+    Forbidden, NotFound, Redirect, Unauthorized, forbidden, not_found, permanent_redirect,
+    redirect, unauthorized,
+};
 pub use public::file_in_folder;
 pub use route::{Href, IntoHref, IntoPath};
 pub use router::Page;

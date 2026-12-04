@@ -1,6 +1,6 @@
 [package]
 name = "fixture-outcomes"
-description = "A fixture app: pages and components that return NotFound or a Redirect."
+description = "A fixture app: pages and components that return NotFound, Forbidden, Unauthorized or a Redirect, as the types or through the helper fns."
 version = "0.0.0"
 edition.workspace = true
 publish = false

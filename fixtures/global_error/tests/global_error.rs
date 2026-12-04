@@ -65,6 +65,23 @@ async fn not_found_goes_past_global_error_rs_to_the_built_in_404() {
 }
 
 #[next_test::test]
+async fn forbidden_goes_past_global_error_rs_to_the_built_in_403() {
+    let res = next_test::app!().get("/staff").await;
+
+    assert_eq!(res.status(), 403, "{}", res.text());
+    let doc = res.html();
+    assert_eq!(
+        doc.select("title").text(),
+        "403: This page could not be accessed"
+    );
+    assert_eq!(
+        doc.select(r#"meta[name="robots"]"#).attr("content"),
+        Some("noindex"),
+        "{doc}"
+    );
+}
+
+#[next_test::test]
 async fn a_redirect_goes_past_global_error_rs() {
     let res = next_test::app!().get("/moved").await;
 

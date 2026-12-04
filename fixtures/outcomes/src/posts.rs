@@ -1,5 +1,5 @@
-//! The blog's posts, and a helper that fails with NotFound for a slug
-//! that has none.
+//! The blog's posts, a helper that fails with NotFound for a slug that
+//! has none, and who the visitor is: never staff, never signed in.
 
 use next::{NotFound, Redirect, View, component, rsx};
 
@@ -27,4 +27,14 @@ pub fn PostCard(slug: &'static str) -> next::Result<impl View> {
 #[component]
 pub fn RequireLogin() -> next::Result<()> {
     Err(Redirect::to(crate::Route::Home).into())
+}
+
+/// Whether the visitor is staff. No one is.
+pub fn is_staff() -> bool {
+    false
+}
+
+/// The signed-in visitor's name. No one is ever signed in.
+pub fn session() -> Option<&'static str> {
+    None
 }
