@@ -170,6 +170,25 @@ fn a_loading_state_with_no_root_layout_above_it_fails_the_build() {
 }
 
 #[test]
+fn a_global_error_rs_anywhere_but_the_root_of_app_fails_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "misplaced", &["app/blog/page.rs"]);
+    write(
+        &app,
+        "app/blog/global_error.rs",
+        "use next::{Error, View, rsx};\n\npub fn global_error(error: &Error) -> impl View {\n    rsx! { html { body { p { \"{error}\" } } } }\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    let line = error_line(&stderr, "isn't at the root of `app/`");
+    names_files(line, &["app/blog/global_error.rs"]);
+    assert!(
+        line.contains("belongs only at `app/global_error.rs`"),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_page_and_a_public_file_at_the_same_url_fail_the_build() {
     let tmp = tempfile::tempdir().unwrap();
     let app = app_with_pages(tmp.path(), "clash", &["app/about/page.rs"]);
@@ -212,7 +231,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let app = new_app(tmp.path(), "later");
     let files = [
         "app/not_found.rs",
-        "app/global_error.rs",
         "app/template.rs",
         "app/blog/default.rs",
         "app/blog/forbidden.rs",
@@ -263,6 +281,12 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "app/blog/error.rs",
         "use next::{Error, View, rsx};\n\npub fn error(error: Error) -> impl View {\n    rsx! { p { \"{error}\" } }\n}\n",
     );
+    // No error at all.
+    write(
+        &app,
+        "app/global_error.rs",
+        "use next::{View, rsx};\n\npub fn global_error() -> impl View {\n    rsx! { html { body { \"Oops\" } } }\n}\n",
+    );
 
     let stderr = build_fails(&app);
     names_files(
@@ -281,6 +305,10 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         error_line(&stderr, "has an `error` fn next.rs can't call"),
         &["app/blog/error.rs"],
     );
+    names_files(
+        error_line(&stderr, "has a `global_error` fn next.rs can't call"),
+        &["app/global_error.rs"],
+    );
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -292,6 +320,8 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "a loading state that can fail returns `next::Result<impl View>` instead",
         "pub fn error(error: &next::Error) -> impl View",
         "an error page that can fail returns `next::Result<impl View>` instead",
+        "pub fn global_error(error: &next::Error) -> impl View",
+        "its view renders `html` and `body` itself",
     ] {
         assert!(
             stderr.contains(signature),

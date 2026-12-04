@@ -94,3 +94,33 @@ fn start_shows_only_the_digest_in_an_error_rs_and_logs_the_full_error_once() {
     assert_eq!(lines.len(), 1, "digest {digest} isn't logged once:\n{log}");
     assert!(lines[0].contains(message), "{}", lines[0]);
 }
+
+#[test]
+fn start_shows_only_the_digest_in_global_error_rs_and_logs_the_full_error_once() {
+    let mut server = Start::run(&fixture("global_error"));
+    // The root layout fails, so global_error.rs is the whole document.
+    let (head, body) = get(server.port, "/dashboard");
+    let (status, log) = server.stop();
+    assert!(status.success(), "start exited with {status}:\n{log}");
+
+    let message = "number too large to fit in target type";
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(
+        body.starts_with("<!DOCTYPE html><html lang=\"en\">"),
+        "{body}"
+    );
+    assert!(body.contains("<h1>Something went wrong</h1>"), "{body}");
+    assert!(!body.contains(message), "{body}");
+    let (_, rest) = body
+        .split_once(r#"<p id="error">"#)
+        .unwrap_or_else(|| panic!("no global_error.rs output in:\n{body}"));
+    let digest: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    assert!(
+        !digest.is_empty() && rest[digest.len()..].starts_with("</p>"),
+        "{body}"
+    );
+
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(&digest)).collect();
+    assert_eq!(lines.len(), 1, "digest {digest} isn't logged once:\n{log}");
+    assert!(lines[0].contains(message), "{}", lines[0]);
+}

@@ -13,7 +13,7 @@ mod checks;
 
 /// The Route files this milestone understands. They're server-only, so their
 /// modules are left out of the Islands build (ADR-0009).
-const ROUTE_FILES: [&str; 4] = ["error", "layout", "loading", "page"];
+const ROUTE_FILES: [&str; 5] = ["error", "global_error", "layout", "loading", "page"];
 
 /// The Route files whose fn may take its Segment's `Params`.
 const TAKES_PARAMS: [&str; 2] = ["layout", "page"];
@@ -150,7 +150,7 @@ pub(crate) fn generate(root: &Folder, public: &[PublicFile]) -> Result<String, S
     checks::check_public(&pages, public)?;
 
     write_route(&pages, base, &mut code);
-    write_app(&pages, &mut code);
+    write_app(&pages, root.file("global_error").is_some(), &mut code);
     Ok(code)
 }
 
@@ -275,6 +275,18 @@ fn collect_pages(
             }
             segments.push(Segment::Param(param));
         }
+    }
+
+    // It replaces the root layout, so only the root of `app/` has one, as
+    // in Next.
+    if folder.kind != Kind::Root
+        && let Some(file) = folder.file("global_error")
+    {
+        return Err(format!(
+            "{} isn't at the root of `app/`; `global_error.rs` replaces the root layout, \
+             so it belongs only at `app/global_error.rs`",
+            file.display()
+        ));
     }
 
     let mut regions = regions.to_vec();
@@ -523,8 +535,9 @@ fn write_route(pages: &[Page], base: &Path, code: &mut String) {
 
 /// The app's entry point, which the Adapters' entry crates and
 /// `next_test::app!()` call. Routing goes through `Route::parse`, so the
-/// server and `Route` always agree.
-fn write_app(pages: &[Page], code: &mut String) {
+/// server and `Route` always agree. With `global_error`, the app renders
+/// `app/global_error.rs` for a failure no error.rs caught.
+fn write_app(pages: &[Page], global_error: bool, code: &mut String) {
     let clone = |param: &Param| {
         format!(
             "{}: ::core::clone::Clone::clone(&{})",
@@ -576,6 +589,13 @@ fn write_app(pages: &[Page], code: &mut String) {
         )
         .unwrap();
     }
+    let global_error = if global_error {
+        "\n    .with_global_error(|__error| {\n        \
+         app::__next_global_error::call(app::global_error::global_error, __error)\n    \
+         })"
+    } else {
+        ""
+    };
     write!(
         code,
         "\n/// The app's pages. The Adapters' entry crates and `next_test::app!()` call this.\n\
@@ -585,7 +605,7 @@ fn write_app(pages: &[Page], code: &mut String) {
          ::next::App::new(|path| {{\n        \
          let route = Route::parse(path)?;\n        \
          ::core::option::Option::Some(::next::server::Page::new(move |parts| __next_render(route, parts)))\n    \
-         }})\n}}\n\n\
+         }}){global_error}\n}}\n\n\
          /// Starts a page, then its Segments' regions from the innermost out: each\n\
          /// loading boundary, Error boundary and layout wraps the `Children` of the\n\
          /// one before, and each layout is given its Segment's `Params`. They all run\n\
