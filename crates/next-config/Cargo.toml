@@ -1,0 +1,13 @@
+[package]
+name = "next-config"
+description = "The App config of a next.rs app: next.toml's schema, its parser and its diagnostics."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

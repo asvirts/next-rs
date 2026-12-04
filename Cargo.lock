@@ -776,6 +776,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "next-config"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "next-hyper"
 version = "0.0.1"
 dependencies = [
