@@ -17,6 +17,13 @@
 //! The page and its layouts each start as their own part, so that every
 //! layout and the page run at once; a layout's `Children` is a hole that the
 //! part below it fills.
+//!
+//! An Error boundary renders as a slot around its content. Once the content
+//! has finished, outside Suspense content, the first failure in it in
+//! document order is handed to the boundary's handler, and what the handler
+//! renders replaces the content. That happens before the markup around it is
+//! stitched: in the Shell for a boundary outside Suspense content, and in a
+//! pending boundary's content before it's sent.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
-use crate::{AnyView, Children, Html, View, ViewFn, stream};
+use crate::{AnyView, Children, Error, Html, View, ViewFn, stream};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -55,6 +62,8 @@ pub(crate) enum Slot {
     Hole(Hole),
     /// A Suspense boundary.
     Boundary(Boundary),
+    /// An Error boundary.
+    Catch(Catch),
 }
 
 /// A Suspense boundary: a fallback that is part of the markup around it, and
@@ -62,6 +71,102 @@ pub(crate) enum Slot {
 pub(crate) struct Boundary {
     fallback: Html,
     content: Hole,
+}
+
+/// What an Error boundary's handler does with the failure it's given: the
+/// view that replaces the boundary's content, or the failure back if the
+/// boundary doesn't handle it, so that it goes on to the next boundary up.
+pub type Handler = Box<dyn FnOnce(Error) -> Result<AnyView, Error> + Send>;
+
+/// An Error boundary: content that its handler's view replaces if anything
+/// in it fails.
+pub(crate) struct Catch {
+    state: CatchState,
+}
+
+enum CatchState {
+    /// The content, until it has finished and is found to have failed or not.
+    Content(Html, Handler),
+    /// The handler's view, which replaced content that failed. If it fails
+    /// too, its failure goes on to the next boundary up.
+    Caught(Html),
+    /// A failure the handler gave back, which goes on to the next boundary
+    /// up.
+    Passed(Error),
+    /// Between states.
+    Empty,
+}
+
+impl Catch {
+    fn poll(&mut self, cx: &mut Context<'_>) -> bool {
+        match &mut self.state {
+            CatchState::Content(html, _) | CatchState::Caught(html) => html.poll_holes(cx),
+            CatchState::Passed(_) | CatchState::Empty => true,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        match &self.state {
+            CatchState::Content(html, _) | CatchState::Caught(html) => html.holes_done(),
+            CatchState::Passed(_) | CatchState::Empty => true,
+        }
+    }
+
+    /// Hands the content's first failure to the handler, once the content
+    /// has finished, after the boundaries inside it have caught theirs.
+    /// `true` if anything changed, here or inside.
+    fn catch(&mut self) -> bool {
+        match &mut self.state {
+            CatchState::Content(html, _) => {
+                let changed = html.catch();
+                if !html.holes_done() {
+                    return changed;
+                }
+                let Some(error) = html.take_first_failure() else {
+                    return changed;
+                };
+                let CatchState::Content(_, handler) =
+                    std::mem::replace(&mut self.state, CatchState::Empty)
+                else {
+                    unreachable!("matched above");
+                };
+                self.state = match handler(error) {
+                    Ok(view) => {
+                        let mut html = Html::new();
+                        view.render(&mut html);
+                        CatchState::Caught(html)
+                    }
+                    Err(error) => CatchState::Passed(error),
+                };
+                true
+            }
+            CatchState::Caught(html) => html.catch(),
+            CatchState::Passed(_) | CatchState::Empty => false,
+        }
+    }
+
+    fn take_first_failure(&mut self) -> Option<Error> {
+        match &mut self.state {
+            CatchState::Content(html, _) | CatchState::Caught(html) => html.take_first_failure(),
+            CatchState::Passed(_) => match std::mem::replace(&mut self.state, CatchState::Empty) {
+                CatchState::Passed(error) => Some(error),
+                _ => unreachable!("matched above"),
+            },
+            CatchState::Empty => None,
+        }
+    }
+
+    fn stitch_into(self, out: &mut Html, pending: &mut Pending) {
+        match self.state {
+            CatchState::Content(html, _) => html.stitch_into(out, pending),
+            CatchState::Caught(html) => {
+                out.caught = true;
+                html.stitch_into(out, pending);
+            }
+            CatchState::Passed(error) => out.fail(error),
+            CatchState::Empty => {}
+        }
+    }
 }
 
 impl Hole {
@@ -110,6 +215,37 @@ impl Hole {
         }
     }
 
+    /// Polls the hole until it and every hole inside it outside Suspense
+    /// content are filled, and every Error boundary among them has handled
+    /// its content's failure. `true` once that's so.
+    fn poll_caught(&self, cx: &mut Context<'_>) -> bool {
+        loop {
+            if !self.poll(cx) {
+                return false;
+            }
+            // A handler's view may have async parts of its own to poll.
+            if !self.catch() {
+                return true;
+            }
+        }
+    }
+
+    /// [`Html::catch`] for the hole's markup, once it's ready.
+    fn catch(&self) -> bool {
+        match &mut *self.lock() {
+            State::Ready(html) => html.catch(),
+            State::Pending(_) | State::Taken => false,
+        }
+    }
+
+    /// [`Html::take_first_failure`] for the hole's markup, once it's ready.
+    fn take_first_failure(&self) -> Option<Error> {
+        match &mut *self.lock() {
+            State::Ready(html) => html.take_first_failure(),
+            State::Pending(_) | State::Taken => None,
+        }
+    }
+
     /// The hole's markup, once it and every hole inside it outside Suspense
     /// content are filled.
     fn take(&self) -> Html {
@@ -137,6 +273,38 @@ impl Html {
         ));
     }
 
+    /// Leaves an Error boundary here, around `content`.
+    pub(crate) fn place_catch(&mut self, content: Html, handler: Handler) {
+        self.holes.push((
+            self.buf.len(),
+            Slot::Catch(Catch {
+                state: CatchState::Content(content, handler),
+            }),
+        ));
+    }
+
+    /// Appends `other`'s markup, with its holes, insertion points and
+    /// failure, as though it had been written here.
+    pub(crate) fn append(&mut self, mut other: Html) {
+        let base = self.buf.len();
+        let holes = self.holes.len();
+        if let Some(p) = other.head_end {
+            self.head_end = Some(base + p);
+        }
+        if let Some(p) = other.body_end {
+            self.body_end = Some(base + p);
+        }
+        self.buf.push_str(&other.buf);
+        if let Some((before, error)) = other.failure.take()
+            && self.failure.is_none()
+        {
+            self.failure = Some((holes + before, error));
+        }
+        self.caught |= other.caught;
+        self.holes
+            .extend(other.holes.into_iter().map(|(at, slot)| (base + at, slot)));
+    }
+
     /// Polls every hole in this markup, Suspense content included. `true`
     /// once all outside Suspense content are filled.
     fn poll_holes(&mut self, cx: &mut Context<'_>) -> bool {
@@ -150,9 +318,53 @@ impl Html {
                     done &= boundary.fallback.poll_holes(cx);
                     boundary.content.poll(cx);
                 }
+                Slot::Catch(catch) => done &= catch.poll(cx),
             }
         }
         done
+    }
+
+    /// Has each Error boundary in this markup, outside Suspense content that
+    /// hasn't finished, handle its content's first failure, once that
+    /// content has finished. Boundaries inside others go first, so a failure
+    /// they catch never reaches the ones around them. `true` if any
+    /// boundary changed, which may leave new holes to poll.
+    fn catch(&mut self) -> bool {
+        let mut changed = false;
+        for (_, slot) in &mut self.holes {
+            changed |= match slot {
+                Slot::Hole(hole) => hole.catch(),
+                // As `stitch_into` decides: content that has finished is
+                // written in place, and its failures are part of this markup.
+                Slot::Boundary(boundary) if boundary.content.is_done() => boundary.content.catch(),
+                Slot::Boundary(boundary) => boundary.fallback.catch(),
+                Slot::Catch(catch) => catch.catch(),
+            };
+        }
+        changed
+    }
+
+    /// Takes out the first failure in this markup in document order, as
+    /// `stitch_into` would place it, for an Error boundary around it.
+    fn take_first_failure(&mut self) -> Option<Error> {
+        let before = self.failure.as_ref().map(|(before, _)| *before);
+        for (i, (_, slot)) in self.holes.iter_mut().enumerate() {
+            if before.is_some_and(|before| before <= i) {
+                break;
+            }
+            let failure = match slot {
+                Slot::Hole(hole) => hole.take_first_failure(),
+                Slot::Boundary(boundary) if boundary.content.is_done() => {
+                    boundary.content.take_first_failure()
+                }
+                Slot::Boundary(boundary) => boundary.fallback.take_first_failure(),
+                Slot::Catch(catch) => catch.take_first_failure(),
+            };
+            if failure.is_some() {
+                return failure;
+            }
+        }
+        self.failure.take().map(|(_, error)| error)
     }
 
     /// Whether every hole in this markup outside Suspense content is filled.
@@ -160,6 +372,7 @@ impl Html {
         self.holes.iter().all(|(_, slot)| match slot {
             Slot::Hole(hole) => hole.is_done(),
             Slot::Boundary(boundary) => boundary.fallback.holes_done(),
+            Slot::Catch(catch) => catch.is_done(),
         })
     }
 
@@ -190,6 +403,7 @@ impl Html {
                         out.raw(&stream::boundary_end(id));
                     }
                 }
+                Slot::Catch(catch) => catch.stitch_into(out, pending),
             }
             from = at;
         }
@@ -206,6 +420,7 @@ impl Html {
                 .filter(|p| range.contains(p))
                 .map(|p| (p as isize + base) as usize)
         };
+        out.caught |= self.caught;
         // Later markup is later in the document, so its points win.
         if let Some(p) = moved(self.head_end) {
             out.head_end = Some(p);
@@ -260,6 +475,24 @@ pub fn suspense(fallback: AnyView, children: Children) -> impl View {
         let mut content = Html::new();
         children.render(&mut content);
         out.place_boundary(fallback_html, content);
+    })
+}
+
+/// An Error boundary around `children`: if anything in them fails, the first
+/// failure in document order goes to `handler`, and the view it returns
+/// replaces them. A failure the handler gives back, or one its view fails
+/// with, goes on to the boundary around this one.
+///
+/// It catches a failure once the children have finished, outside the
+/// Suspense boundaries in them that are still loading: before the Shell is
+/// sent if it's in the Shell, and before its Suspense boundary's content is
+/// sent if it's in that content. Failures in content that finishes later
+/// aren't caught here.
+pub fn error_boundary(handler: Handler, children: Children) -> impl View {
+    ViewFn(move |out: &mut Html| {
+        let mut content = Html::new();
+        children.render(&mut content);
+        out.place_catch(content, handler);
     })
 }
 
@@ -361,18 +594,25 @@ impl Future for Finish {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shell> {
         let this = &mut *self;
         let html = this.html.as_mut().expect("polled after it finished");
-        let mut done = html.poll_holes(cx);
-        for part in &this.parts {
-            let part_done = part.poll(cx);
-            // A placed part is waited for where it's placed, which may be
-            // inside Suspense content. One that's never placed is still
-            // waited for, as the page below a layout always runs.
-            if !part.is_placed() {
-                done &= part_done;
+        loop {
+            let mut done = html.poll_holes(cx);
+            for part in &this.parts {
+                let part_done = part.poll(cx);
+                // A placed part is waited for where it's placed, which may be
+                // inside Suspense content. One that's never placed is still
+                // waited for, as the page below a layout always runs.
+                if !part.is_placed() {
+                    done &= part_done;
+                }
             }
-        }
-        if !done {
-            return Poll::Pending;
+            if !done {
+                return Poll::Pending;
+            }
+            // Error boundaries in the Shell handle their failures before it's
+            // stitched. A handler's view may have async parts of its own.
+            if !html.catch() {
+                break;
+            }
         }
         let mut shell = Html::new();
         let mut pending = Pending::default();
@@ -453,7 +693,7 @@ impl Pending {
         // first that has finished. The others are found on the next call.
         let mut finished = None;
         for (i, (_, content)) in self.boundaries.iter().enumerate() {
-            if content.poll(cx) && finished.is_none() {
+            if content.poll_caught(cx) && finished.is_none() {
                 finished = Some(i);
             }
         }
