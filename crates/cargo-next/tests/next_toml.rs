@@ -231,6 +231,20 @@ fn a_next_toml_created_while_dev_runs_takes_effect() {
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
 }
 
+#[test]
+fn dev_dating_app_for_build_rs_does_not_restart_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    // `cargo next new` writes a next.toml, so the first build dates `app/`
+    // for build.rs to see it. That's no edit, and nothing else changes.
+    let app = new_app(tmp.path(), "dated");
+    let dev = Dev::launch(&app);
+    let line = dev.wait_for_line(|l| l.contains("restarting the build") || l.contains("Ready in"));
+    assert!(
+        line.contains("Ready in"),
+        "dating app/ restarted the build: {line}"
+    );
+}
+
 /// Runs plain `cargo build` in `app` and returns whether it ran the app's
 /// build.rs.
 fn cargo_build_reran_build_rs(app: &Path) -> bool {

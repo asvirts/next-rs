@@ -224,8 +224,11 @@ fn watch_sources(
         let (dirs, files, env_files, public) = &watched;
         let paths = &event.paths;
         // `cargo next` dating `app/` itself, so build.rs reruns, isn't an
-        // edit (see `Project::notice_new_inputs`).
-        if matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_)))
+        // edit (see `Project::notice_new_inputs`). Linux reports setting only
+        // the modification time as a write (`IN_MODIFY`), not as a metadata
+        // change, so this goes by the path: an edit inside `app/` comes with
+        // the edited file's own path. Renaming `app/` still counts.
+        if matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)))
             && paths.iter().all(|p| *p == app)
         {
             return;
