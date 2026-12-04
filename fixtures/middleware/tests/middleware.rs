@@ -146,6 +146,16 @@ async fn a_rewrite_keeps_the_kind_of_the_url_as_it_was_sent() {
 }
 
 #[next_test::test]
+async fn a_route_handler_rewritten_to_still_sets_its_cookies() {
+    let res = next_test::app!().get("/rewrite/cookie").await;
+
+    assert_eq!(res.text(), "cookie set");
+    let cookies = res.cookies();
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!((cookies[0].name(), cookies[0].value()), ("visited", "yes"));
+}
+
+#[next_test::test]
 async fn a_rewrite_to_another_site_fails_with_a_500() {
     let res = next_test::app!().get("/rewrite/external").await;
 

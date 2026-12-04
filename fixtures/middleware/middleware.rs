@@ -45,6 +45,7 @@ pub async fn middleware(req: RequestHead) -> next::Result<Middleware> {
         }
         "/old-about" => Middleware::rewrite(Route::About),
         "/rewrite/whoami" => Middleware::rewrite("/api/whoami"),
+        "/rewrite/cookie" => Middleware::rewrite("/api/cookie"),
         "/rewrite/external" => Middleware::rewrite("https://example.com/"),
         "/outcome/not_found" | "/missing/not_found" => return Err(next::not_found()),
         "/outcome/forbidden" | "/api/guarded" => return Err(next::forbidden()),
