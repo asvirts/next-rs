@@ -68,3 +68,29 @@ fn dev_shows_the_full_error() {
     // The tab reloads once a fix is built.
     assert!(body.contains(&format!("{}</body>", dev_script())), "{body}");
 }
+
+#[test]
+fn start_shows_only_the_digest_in_an_error_rs_and_logs_the_full_error_once() {
+    let mut server = Start::run(&fixture("boundaries"));
+    // The shop's layout fails, and the root error.rs prints `{error}`.
+    let (head, body) = get(server.port, "/shop");
+    let (status, log) = server.stop();
+    assert!(status.success(), "start exited with {status}:\n{log}");
+
+    let message = "number too large to fit in target type";
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert!(body.contains("<header>root layout</header>"), "{body}");
+    assert!(!body.contains(message), "{body}");
+    let (_, rest) = body
+        .split_once(r#"<p id="error">"#)
+        .unwrap_or_else(|| panic!("no error.rs output in:\n{body}"));
+    let digest: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    assert!(
+        !digest.is_empty() && rest[digest.len()..].starts_with("</p>"),
+        "{body}"
+    );
+
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(&digest)).collect();
+    assert_eq!(lines.len(), 1, "digest {digest} isn't logged once:\n{log}");
+    assert!(lines[0].contains(message), "{}", lines[0]);
+}

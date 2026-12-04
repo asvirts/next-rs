@@ -17,7 +17,9 @@ pub mod stream;
 
 pub use error::{__set_redacted, Error, Result};
 use render::Slot;
-pub use render::{AsyncView, Awaited, IntoView, Pending, Ready, Render, Shell, suspense};
+pub use render::{
+    AsyncView, Awaited, Handler, IntoView, Pending, Ready, Render, Shell, error_boundary, suspense,
+};
 
 /// The buffer a page is rendered into.
 ///
@@ -44,6 +46,8 @@ pub struct Html {
     /// The first error a view failed with, if any did, with how many holes
     /// came before it, so it can be ordered against failures in the holes.
     failure: Option<(usize, Error)>,
+    /// Whether an Error boundary in this markup caught a failure.
+    caught: bool,
 }
 
 impl std::fmt::Debug for Html {
@@ -120,9 +124,10 @@ impl Html {
     }
 
     /// Records that a view failed with `error`. The render goes on, but the
-    /// framework answers with an error page instead of this markup. Only the
-    /// first failure, in document order, is kept, counting those in async
-    /// parts where the part is placed.
+    /// nearest Error boundary's view replaces this markup, or the framework
+    /// answers with an error page if none catches it. Only the first
+    /// failure, in document order, is kept, counting those in async parts
+    /// where the part is placed.
     pub fn fail(&mut self, error: Error) {
         self.failure.get_or_insert((self.holes.len(), error));
     }
@@ -131,6 +136,12 @@ impl Html {
     /// instead of the page.
     pub fn take_failure(&mut self) -> Option<Error> {
         self.failure.take().map(|(_, error)| error)
+    }
+
+    /// Whether an Error boundary in this markup caught a failure, and shows
+    /// what its handler rendered in place of its content.
+    pub fn caught_failure(&self) -> bool {
+        self.caught
     }
 
     /// The markup written so far, without the async parts still to fill in.
@@ -238,6 +249,15 @@ impl<V: View> View for Result<V> {
             Ok(view) => view.render(out),
             Err(error) => out.fail(error),
         }
+    }
+}
+
+/// Markup that was rendered already, with any holes it left, written where
+/// the view is placed. A view that borrows something can be rendered while
+/// it's alive, and the markup placed later.
+impl View for Html {
+    fn render(self, out: &mut Html) {
+        out.append(self);
     }
 }
 

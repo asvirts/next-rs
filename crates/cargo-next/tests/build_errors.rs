@@ -211,7 +211,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let tmp = tempfile::tempdir().unwrap();
     let app = new_app(tmp.path(), "later");
     let files = [
-        "app/error.rs",
         "app/not_found.rs",
         "app/global_error.rs",
         "app/template.rs",
@@ -226,14 +225,17 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
         write(&app, file, "");
     }
     // A private folder isn't routed, so its files are plain modules.
-    write(&app, "app/_lib/error.rs", "");
+    write(&app, "app/_lib/not_found.rs", "");
 
     let stderr = build_fails(&app);
     for file in files {
         let line = error_line(&stderr, &native(file));
         assert!(line.contains("not supported yet"), "{line}");
     }
-    assert!(!stderr.contains(&native("app/_lib/error.rs")), "{stderr}");
+    assert!(
+        !stderr.contains(&native("app/_lib/not_found.rs")),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -255,6 +257,12 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "app/blog/loading.rs",
         "use next::{View, rsx};\n\npub fn loading(label: &str) -> impl View {\n    rsx! { p { {label} } }\n}\n",
     );
+    // The error by value, not borrowed.
+    write(
+        &app,
+        "app/blog/error.rs",
+        "use next::{Error, View, rsx};\n\npub fn error(error: Error) -> impl View {\n    rsx! { p { \"{error}\" } }\n}\n",
+    );
 
     let stderr = build_fails(&app);
     names_files(
@@ -269,6 +277,10 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         error_line(&stderr, "has a `loading` fn next.rs can't call"),
         &["app/blog/loading.rs"],
     );
+    names_files(
+        error_line(&stderr, "has an `error` fn next.rs can't call"),
+        &["app/blog/error.rs"],
+    );
     for signature in [
         "pub fn page() -> impl View",
         "pub fn page(params: Params) -> impl View",
@@ -278,6 +290,8 @@ fn a_route_file_with_the_wrong_signature_names_its_file_and_the_signatures_it_ac
         "a layout that can fail returns `next::Result<impl View>` instead",
         "pub fn loading() -> impl View",
         "a loading state that can fail returns `next::Result<impl View>` instead",
+        "pub fn error(error: &next::Error) -> impl View",
+        "an error page that can fail returns `next::Result<impl View>` instead",
     ] {
         assert!(
             stderr.contains(signature),

@@ -6,7 +6,11 @@
 //! The generated code also wraps each Segment's region in the boundaries its
 //! Route files declare, through the fns here.
 
-use next_view::{AnyView, Awaited, Children, IntoView, Ready};
+use std::future::Future;
+
+use next_view::{AnyView, AsyncView, Awaited, Children, Error, Html, IntoView, Ready, View};
+
+use crate::{failure, outcome};
 
 /// Puts `$item`, a trait for page fns, under the `on_unimplemented`
 /// diagnostic every page fn's error shares, with `$message` as its headline.
@@ -54,6 +58,22 @@ macro_rules! __loading_fn_diagnostic {
             note = "a loading.rs exports `pub fn loading() -> impl View`, which may be an `async fn`",
             note = "a loading state takes no `Params`, as in Next",
             note = "a loading state that can fail returns `next::Result<impl View>` instead"
+        )]
+        $item
+    };
+}
+
+/// [`__page_fn_diagnostic!`] for error fns.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __error_fn_diagnostic {
+    ($message:literal, $item:item) => {
+        #[diagnostic::on_unimplemented(
+            message = $message,
+            label = "this `error` fn has the wrong signature",
+            note = "an error.rs exports `pub fn error(error: &next::Error) -> impl View`, which may be an `async fn`",
+            note = "it borrows the error, and may hold it across an `.await`; it takes no `Params`, as in Next",
+            note = "an error page that can fail returns `next::Result<impl View>` instead"
         )]
         $item
     };
@@ -166,6 +186,120 @@ where
     }
 }
 
+crate::__error_fn_diagnostic! {
+    "`{Self}` isn't an `error` fn that next.rs can call",
+    /// An `error` fn: `error(&error)`, sync or async. `Args` tells the impls
+    /// apart and is always inferred.
+    pub trait ErrorFn<Args> {
+        /// Calls the error fn with the error it handles, which lives as long
+        /// as the view, or the future of one, that it returns needs it.
+        fn call(self, error: Error) -> AnyView;
+    }
+}
+
+/// A sync `error` fn, called with the error borrowed for `'a`. Its view may
+/// borrow the error too. A trait rather than an `Fn` bound, so the view's
+/// type can depend on `'a`.
+#[doc(hidden)]
+pub trait SyncErrorFn<'a> {
+    /// What it returns.
+    type View: View;
+
+    /// Calls it.
+    fn call(self, error: &'a Error) -> Self::View;
+}
+
+impl<'a, F, V> SyncErrorFn<'a> for F
+where
+    F: FnOnce(&'a Error) -> V,
+    V: View,
+{
+    type View = V;
+
+    fn call(self, error: &'a Error) -> V {
+        self(error)
+    }
+}
+
+/// [`SyncErrorFn`] for an `async fn error`, whose future may hold the
+/// borrowed error across an `.await`.
+#[doc(hidden)]
+pub trait AsyncErrorFn<'a> {
+    /// The future it returns.
+    type Future: Future<Output = Self::View> + Send;
+    /// What the future gives.
+    type View: View;
+
+    /// Calls it.
+    fn call(self, error: &'a Error) -> Self::Future;
+}
+
+impl<'a, F, Fut> AsyncErrorFn<'a> for F
+where
+    F: FnOnce(&'a Error) -> Fut,
+    Fut: Future + Send,
+    Fut::Output: View,
+{
+    type Future = Fut;
+    type View = Fut::Output;
+
+    fn call(self, error: &'a Error) -> Fut {
+        self(error)
+    }
+}
+
+// As for `LoadingFn`, one impl each for sync and async fns.
+impl<F> ErrorFn<Ready> for F
+where
+    F: for<'a> SyncErrorFn<'a> + Send + 'static,
+{
+    fn call(self, error: Error) -> AnyView {
+        AnyView::new(next_view::ViewFn(move |out: &mut Html| {
+            SyncErrorFn::call(self, &error).render(out);
+        }))
+    }
+}
+
+impl<F> ErrorFn<Awaited> for F
+where
+    F: for<'a> AsyncErrorFn<'a> + Send + 'static,
+{
+    fn call(self, error: Error) -> AnyView {
+        AnyView::new(AsyncView::new(async move {
+            // The view may borrow the error, so it's rendered here, while
+            // the error is alive, and its markup placed later.
+            let view = AsyncErrorFn::call(self, &error).await;
+            let mut html = Html::new();
+            view.render(&mut html);
+            html
+        }))
+    }
+}
+
+/// A Segment's Error boundary around `children`, its page or the next
+/// Segment's layout and everything below it. If anything in them fails,
+/// `error`, which calls the Segment's `error.rs`, renders in their place.
+/// It sits inside the Segment's own layout, so the layout's own failure goes
+/// to the boundary above, as in Next.
+///
+/// NotFound and Redirect go past it to the framework (ADR-0006). Every
+/// failure it catches is logged with its digest.
+pub fn error_boundary(
+    error: impl FnOnce(Error) -> AnyView + Send + 'static,
+    children: Children,
+) -> AnyView {
+    AnyView::new(next_view::error_boundary(
+        Box::new(move |caught: Error| {
+            if !outcome::is_failure(&caught) {
+                return Err(caught);
+            }
+            failure::caught(&caught);
+            Ok(error(caught))
+        }),
+        children,
+    ))
+}
+
 /// A Segment's loading Suspense boundary: `loading`, its `loading.rs`'s
 /// view, shown in place of `children` until they have finished. `children`
 /// is the Segment's page, or the next Segment's layout and everything below
@@ -227,6 +361,33 @@ macro_rules! __layout_fn {
                 children: $crate::__private::Children,
             ) -> $crate::__private::AnyView {
                 $crate::__private::LayoutFn::call(layout, params, children)
+            }
+        }
+    };
+}
+
+/// [`__page_fn!`] for an error page: declares the module `$name` with a
+/// `call` fn that calls an `error` fn through [`ErrorFn`], under a trait
+/// whose `on_unimplemented` message is `$message`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __error_fn {
+    ($name:ident, $message:literal) => {
+        #[doc(hidden)]
+        pub mod $name {
+            $crate::__error_fn_diagnostic! {
+                $message,
+                pub trait ErrorPage<A>: $crate::__private::ErrorFn<A> {}
+            }
+
+            impl<F: $crate::__private::ErrorFn<A>, A> ErrorPage<A> for F {}
+
+            /// Calls `error` with the error it handles.
+            pub fn call<F: ErrorPage<A>, A>(
+                error: F,
+                caught: $crate::__private::Error,
+            ) -> $crate::__private::AnyView {
+                $crate::__private::ErrorFn::call(error, caught)
             }
         }
     };

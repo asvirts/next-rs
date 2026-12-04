@@ -111,7 +111,7 @@ A Suspense boundary whose content can't be known before a request arrives, becau
 _Avoid_: Hole, dynamic hole, postponed boundary
 
 **Error boundary**:
-The region a segment's `error.rs` replaces when anything inside it fails. The one in the root segment is the root Error boundary.
+The region a segment's `error.rs` replaces when anything inside it fails: the segment's page and everything below it, but not the segment's own layout, whose failures go to the Error boundary above. Its error page renders inside the layouts above it. The one in the root segment is the root Error boundary.
 _Avoid_: Catch block, error page
 
 **Soft navigation**:
