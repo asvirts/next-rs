@@ -338,6 +338,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixture-late"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "next",
+ "next-build",
+ "next-test",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fixture-link"
 version = "0.0.0"
 dependencies = [
