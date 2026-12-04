@@ -505,3 +505,52 @@ impl EventStream {
             .expect("no event arrived")
     }
 }
+
+/// Where headless Chrome is, if it's installed: `$CHROME`, then the usual
+/// places.
+pub fn chrome() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CHROME") {
+        return Some(path.into());
+    }
+    let mac = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    if mac.is_file() {
+        return Some(mac.into());
+    }
+    [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let out = Command::new("which").arg(name).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().into())
+    })
+}
+
+/// Chrome's DOM for `path` once `server` has streamed it and every swap has
+/// run, as headless Chrome dumps it.
+pub fn browser_dom(chrome: &Path, profile: &Path, server: &Start, path: &str) -> String {
+    let out = Command::new(chrome)
+        .args([
+            "--headless",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--virtual-time-budget=5000",
+            "--dump-dom",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("http://127.0.0.1:{}{path}", server.port))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "chrome failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
