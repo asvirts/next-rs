@@ -1,23 +1,25 @@
-//! Saves the final document `TestApp` sees for `/` to the file named by
-//! `NEXT_RS_DOC_OUT`, for the CLI tests to compare a browser's DOM against.
-//! Without it set, this does nothing.
+//! Saves the final document `TestApp` sees for each page the CLI tests
+//! compare a browser's DOM against, into the folder named by
+//! `NEXT_RS_DOC_OUT`: `/` as `index.html`, `/nested` as `nested.html`, and
+//! so on. Without it set, this does nothing.
 
-use std::future::Future as _;
-use std::task::{Context, Poll, Waker};
+mod common;
+
+use std::path::Path;
 use std::time::Duration;
 
 #[test]
-fn dump_home() {
+fn dump_pages() {
     let Ok(out) = std::env::var("NEXT_RS_DOC_OUT") else {
         return;
     };
-    let app = next_test::app!();
-    let mut fut = Box::pin(app.get("/"));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(fut.as_mut().poll(&mut cx).is_pending());
-    app.clock().advance(Duration::from_millis(50));
-    let Poll::Ready(res) = fut.as_mut().poll(&mut cx) else {
-        panic!("/ was still waiting after every boundary finished");
-    };
-    std::fs::write(out, res.text()).unwrap();
+    for (path, file) in [
+        ("/", "index.html"),
+        ("/nested", "nested.html"),
+        ("/staged", "staged.html"),
+    ] {
+        // As a browser would, it gets every boundary as its own chunk.
+        let res = common::get_stepping(&next_test::app!(), path, Duration::from_millis(1));
+        std::fs::write(Path::new(&out).join(file), res.text()).unwrap();
+    }
 }
