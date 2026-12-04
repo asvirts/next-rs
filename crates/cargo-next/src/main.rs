@@ -35,9 +35,9 @@ enum Command {
     },
     /// Serve the app in development mode, rebuilding as you edit.
     Dev {
-        /// The port to listen on.
-        #[arg(short, long, default_value_t = 3000)]
-        port: u16,
+        /// The port to listen on: `[dev] port` in next.toml, or 3000.
+        #[arg(short, long)]
+        port: Option<u16>,
     },
     /// Build the app for production: a self-host server with its static
     /// files beside it, in target/next/hyper/.

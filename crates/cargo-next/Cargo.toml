@@ -13,6 +13,7 @@ http.workspace = true
 http-body-util = { workspace = true, features = ["channel"] }
 hyper = { workspace = true, features = ["http1", "server", "client"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+next-config.workspace = true
 next-server.workspace = true
 notify.workspace = true
 serde.workspace = true

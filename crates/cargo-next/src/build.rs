@@ -17,6 +17,9 @@ pub fn run() -> Result<()> {
 /// output folder: the server binary with a `static/` folder (a copy of
 /// `public/`) beside it.
 pub fn build(project: &Project) -> Result<()> {
+    // A mistake in next.toml fails at once, before anything compiles; the
+    // app's build.rs reads it again and compiles its values in.
+    next_config::load(&project.dir)?;
     eprintln!("   Creating an optimized production build...");
     // Sources saved while the build runs must leave the output stale, so the
     // output is dated from when the build started.

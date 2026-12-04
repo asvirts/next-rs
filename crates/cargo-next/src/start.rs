@@ -11,6 +11,9 @@ use crate::project::Project;
 
 pub fn run(host: &str, port: u16) -> Result<()> {
     let project = Project::discover()?;
+    // A mistake in next.toml fails at once, even with a build that is up
+    // to date.
+    next_config::load(&project.dir)?;
     let server = project.hyper_server();
     let built = std::fs::metadata(&server).and_then(|m| m.modified()).ok();
     let stale = match built {
