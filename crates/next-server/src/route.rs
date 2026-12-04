@@ -3,6 +3,8 @@
 
 use std::fmt::{self, Display, Write as _};
 
+use crate::config::AppConfig;
+
 /// Something a request can be sent to: a path such as `"/about"`, or a
 /// value of the app's generated `Route` enum.
 pub trait IntoPath {
@@ -140,20 +142,41 @@ pub fn href(route: &impl Display) -> Href {
 
 /// Writes the encoded path of a page whose URL segments are `segments`, as
 /// the generated `Route`'s `Display` does: `/` and then each segment,
-/// percent-encoded, with `/` between them.
+/// percent-encoded, with `/` between them. With `trailing_slash` on, a path
+/// ends in `/` too, unless its last segment has a `.`, as Next's links do.
 pub fn write_path<'a>(
     f: &mut fmt::Formatter<'_>,
+    config: &AppConfig,
     segments: impl IntoIterator<Item = &'a str>,
 ) -> fmt::Result {
     let mut path = String::new();
+    let mut file_like = false;
     for segment in segments {
         path.push('/');
         encode(&mut path, segment, b"");
+        file_like = segment.contains('.');
     }
-    if path.is_empty() {
+    if path.is_empty() || (config.trailing_slash && !file_like) {
         path.push('/');
     }
     f.write_str(&path)
+}
+
+/// Splits an encoded request path into its percent-decoded segments, as
+/// the generated `Route::parse` matches them: the inverse of [`write_path`].
+/// With `trailing_slash` off, a path ending in `/` has no page; with it on,
+/// only a path ending in `/` has one, unless its last segment has a `.`.
+pub fn route_segments(config: &AppConfig, path: &str) -> Option<Vec<String>> {
+    if !config.trailing_slash || path == "/" {
+        return segments(path);
+    }
+    let (path, slashed) = match path.strip_suffix('/') {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    let segments = segments(path)?;
+    let file_like = segments.last()?.contains('.');
+    (slashed != file_like).then_some(segments)
 }
 
 /// Percent-encodes every byte of `s` that isn't an RFC 3986 `pchar` (less
@@ -173,7 +196,7 @@ fn encode(out: &mut String, s: &str, also: &[u8]) {
 
 /// Encodes `s` as `application/x-www-form-urlencoded` does, as the browser's
 /// `URLSearchParams` writes a query string.
-fn form_encode(out: &mut String, s: &str) {
+pub(crate) fn form_encode(out: &mut String, s: &str) {
     for byte in s.bytes() {
         if byte.is_ascii_alphanumeric() || b"*-._".contains(&byte) {
             out.push(byte as char);
@@ -228,14 +251,64 @@ fn percent_decode(segment: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{segments, write_path};
+    use super::{route_segments, segments, write_path};
+    use crate::config::AppConfig;
 
     struct Path(&'static [&'static str]);
 
     impl std::fmt::Display for Path {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write_path(f, self.0.iter().copied())
+            write_path(f, &AppConfig::DEFAULT, self.0.iter().copied())
         }
+    }
+
+    const SLASHED: AppConfig = AppConfig {
+        trailing_slash: true,
+    };
+
+    struct Slashed(&'static [&'static str]);
+
+    impl std::fmt::Display for Slashed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write_path(f, &SLASHED, self.0.iter().copied())
+        }
+    }
+
+    #[test]
+    fn with_trailing_slash_paths_end_in_a_slash_unless_they_name_a_file() {
+        assert_eq!(Slashed(&[]).to_string(), "/");
+        assert_eq!(Slashed(&["about"]).to_string(), "/about/");
+        assert_eq!(Slashed(&["docs", "a b"]).to_string(), "/docs/a%20b/");
+        assert_eq!(Slashed(&["feed.xml"]).to_string(), "/feed.xml");
+    }
+
+    #[test]
+    fn route_segments_accept_exactly_what_write_path_writes() {
+        for path in [
+            &[][..],
+            &["about"][..],
+            &["docs", "a b"][..],
+            &["feed.xml"][..],
+            &["v1.2", "notes"][..],
+        ] {
+            let written = Slashed(path).to_string();
+            let parsed = route_segments(&SLASHED, &written);
+            assert_eq!(
+                parsed.as_deref(),
+                Some(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+                "{written}"
+            );
+            let written = Path(path).to_string();
+            assert!(
+                route_segments(&AppConfig::DEFAULT, &written).is_some(),
+                "{written}"
+            );
+        }
+        assert_eq!(route_segments(&SLASHED, "/about"), None);
+        assert_eq!(route_segments(&SLASHED, "/feed.xml/"), None);
+        assert_eq!(route_segments(&SLASHED, "//"), None);
+        assert_eq!(route_segments(&SLASHED, "/about//"), None);
+        assert_eq!(route_segments(&AppConfig::DEFAULT, "/about/"), None);
     }
 
     #[test]

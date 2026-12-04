@@ -6,6 +6,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
+next-config.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

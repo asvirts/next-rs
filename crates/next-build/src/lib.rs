@@ -2,7 +2,8 @@
 //!
 //! An app's build.rs calls [`routes`], which scans `app/` and writes the
 //! generated routes file that `next::app!()` includes (ADR-0004). It reads
-//! only folder and file names, never the contents of a file.
+//! only folder and file names under `app/`, never the contents of a file
+//! there, and it reads the App config in `next.toml` beside it (ADR-0017).
 
 #![warn(missing_docs)]
 
@@ -16,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 /// Scans the app's `app/` folder and writes its generated routes into
 /// `OUT_DIR`. It also reads the names of the files in `public/`, since a page
-/// and a `public/` file can't serve the same URL. Call it from the app's
-/// build.rs:
+/// and a `public/` file can't serve the same URL, and `next.toml`, whose
+/// values it compiles in. Call it from the app's build.rs:
 ///
 /// ```ignore
 /// fn main() {
@@ -25,7 +26,9 @@ use std::path::{Path, PathBuf};
 /// }
 /// ```
 ///
-/// A routing mistake stops the build with a message naming the files involved.
+/// A routing mistake stops the build with a message naming the files
+/// involved, and a mistake in `next.toml` with its line and column, as
+/// `cargo next` reports it.
 pub fn routes() {
     let manifest_dir = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env("OUT_DIR"));
@@ -37,6 +40,11 @@ pub fn routes() {
     // and so are the `middleware.rs` and `instrumentation.rs` this rejects.
     if manifest_dir.join("public").is_dir() {
         println!("cargo::rerun-if-changed=public");
+    }
+    // Only when it exists, for the same reason. A `next.toml` created later
+    // is read from the next change to `app/`.
+    if manifest_dir.join(next_config::FILE_NAME).is_file() {
+        println!("cargo::rerun-if-changed={}", next_config::FILE_NAME);
     }
     println!("cargo::rustc-check-cfg=cfg(next_islands)");
 
@@ -68,12 +76,17 @@ fn fail(message: &str) -> ! {
 }
 
 /// Generates the routes file for the `app/` folder at `app_dir`, checking
-/// its pages against the files in the `public/` folder beside it.
+/// its pages against the files in the `public/` folder beside it, with the
+/// App config in the `next.toml` beside it compiled in.
 pub fn generate(app_dir: &Path) -> Result<String, String> {
+    let app_root = app_dir.parent().unwrap_or(app_dir);
+    // Read first, as `cargo next` reads it, so a typo is reported the same
+    // way whichever reads it.
+    let config = next_config::load(app_root).map_err(|e| e.to_string())?;
     let public_dir = app_dir.with_file_name("public");
     let root = scan::scan(app_dir)?;
     unsupported::check(&root)?;
-    codegen::generate(&root, &public::scan(&public_dir)?)
+    codegen::generate(&root, &public::scan(&public_dir)?, &config)
 }
 
 #[cfg(test)]
@@ -285,5 +298,16 @@ mod tests {
 
         std::fs::remove_file(root.join("public/docs/intro")).unwrap();
         assert!(generate(&root.join("app")).is_ok());
+    }
+
+    #[test]
+    fn a_mistake_in_next_toml_is_reported_with_its_place() {
+        let dir = app(&["layout.rs", "page.rs"]);
+        std::fs::write(dir.path().join("next.toml"), "\ntrailing_slashes = true\n").unwrap();
+        let err = generate(&dir.path().join("app")).unwrap_err();
+        assert_eq!(
+            err,
+            "next.toml:2:1: unknown key `trailing_slashes`; did you mean `trailing_slash`?"
+        );
     }
 }

@@ -11,6 +11,7 @@ use next_view::{AnyView, Error};
 
 use crate::context::{RequestContext, WithContext};
 use crate::router::{self, Page};
+use crate::config::AppConfig;
 use crate::{Body, Platform};
 
 /// How the app is being run. The generated entry crate fixes it, so a
@@ -32,6 +33,7 @@ pub struct App {
     find: fn(&str) -> Option<Page>,
     unmatched: Option<fn() -> Page>,
     global_error: Option<fn(Error) -> AnyView>,
+    config: AppConfig,
 }
 
 impl App {
@@ -43,7 +45,17 @@ impl App {
             find,
             unmatched: None,
             global_error: None,
+            config: AppConfig::DEFAULT,
         }
+    }
+
+    /// This app with the App config values build.rs compiled in from
+    /// `next.toml`. The generated `__next_app()` passes the same values the
+    /// app's `Route` writes its paths with, so the two always agree.
+    #[doc(hidden)]
+    pub fn with_config(mut self, config: AppConfig) -> Self {
+        self.config = config;
+        self
     }
 
     /// This app with its own 404 for URLs no page matches: `unmatched` builds
@@ -87,6 +99,10 @@ impl App {
 
     pub(crate) fn global_error(&self) -> Option<fn(Error) -> AnyView> {
         self.global_error
+    }
+
+    pub(crate) fn config(&self) -> &AppConfig {
+        &self.config
     }
 }
 
