@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use next_server::{
-    BoxFuture, Clock, Env, Files, Mode, Platform, PlatformBuilder, env_files, file_in_folder,
+    BoxFuture, Clock, Env, Files, Mode, Platform, PlatformBuilder,
+    env_files::{self, EnvFiles},
+    file_in_folder,
 };
 
 /// The instant a [`TestClock`] starts at: 2026-01-01T00:00:00Z.
@@ -163,7 +165,9 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 /// The test environment's variables: per-test overrides, then the process
 /// environment, then the app's `.env.test.local`, `.env.test` and `.env`, as
 /// Next's test mode reads them. Tests never read `.env.local`, so they don't
-/// depend on the machine they run on.
+/// depend on the machine they run on. References in the files, like
+/// `${DB_HOST}`, read the overrides and the process environment first, so an
+/// override reaches every value built from it.
 ///
 /// The files are read from the app's folder (Cargo's `CARGO_MANIFEST_DIR`,
 /// or the current folder) when the `TestEnv` is made. Set a variable for one
@@ -175,7 +179,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 #[derive(Debug, Clone)]
 pub struct TestEnv {
     overrides: HashMap<String, String>,
-    files: HashMap<String, String>,
+    files: EnvFiles,
 }
 
 impl TestEnv {
@@ -194,11 +198,7 @@ impl TestEnv {
     ///
     /// Panics if one of its `.env` files can't be read.
     pub fn in_dir(dir: &Path) -> Self {
-        let files = env_files::load(dir, Mode::Test)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .vars
-            .into_iter()
-            .collect();
+        let files = env_files::load(dir, Mode::Test).unwrap_or_else(|e| panic!("{e}"));
         Self {
             overrides: HashMap::new(),
             files,
@@ -221,11 +221,13 @@ impl Default for TestEnv {
 
 impl Env for TestEnv {
     fn var(&self, name: &str) -> Option<String> {
-        self.overrides
-            .get(name)
-            .cloned()
-            .or_else(|| std::env::var(name).ok())
-            .or_else(|| self.files.get(name).cloned())
+        let real = |name: &str| {
+            self.overrides
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        };
+        real(name).or_else(|| self.files.var(name, real))
     }
 }
 

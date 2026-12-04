@@ -12,3 +12,6 @@ http-body.workspace = true
 next-view.workspace = true
 tower-service.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
