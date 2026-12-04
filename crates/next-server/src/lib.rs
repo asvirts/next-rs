@@ -68,7 +68,7 @@ pub mod __private {
         HandlerCall, HandlerFn, HandlerFuture, IntoHandlerOutput, NoHandler, RouteHandler,
         no_handlers,
     };
-    pub use crate::middleware::{IntoMiddleware, MiddlewareFn, MiddlewareFuture};
+    pub use crate::middleware::{MiddlewareFn, MiddlewareFuture};
     pub use crate::parts::Parts;
     pub use crate::route::{href, route_segments, write_path};
     pub use crate::route_files::{

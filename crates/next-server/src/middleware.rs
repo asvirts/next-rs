@@ -349,44 +349,6 @@ impl AppMiddleware {
 /// The future of what middleware decided, boxed.
 pub type MiddlewareFuture = Pin<Box<dyn Future<Output = Result<Middleware, Error>> + Send>>;
 
-/// What a `middleware` fn returns: [`Middleware`] or
-/// `next::Result<Middleware>`, or a future of either. `Marker` keeps the
-/// impls apart.
-pub trait IntoMiddleware<Marker> {
-    /// What it decided, to be awaited.
-    fn into_future(self) -> MiddlewareFuture;
-}
-
-impl IntoMiddleware<Ready> for Middleware {
-    fn into_future(self) -> MiddlewareFuture {
-        Box::pin(std::future::ready(Ok(self)))
-    }
-}
-
-impl IntoMiddleware<Fallible> for Result<Middleware, Error> {
-    fn into_future(self) -> MiddlewareFuture {
-        Box::pin(std::future::ready(self))
-    }
-}
-
-impl<F> IntoMiddleware<Awaited> for F
-where
-    F: Future<Output = Middleware> + Send + 'static,
-{
-    fn into_future(self) -> MiddlewareFuture {
-        Box::pin(async move { Ok(self.await) })
-    }
-}
-
-impl<F> IntoMiddleware<AwaitedFallible> for F
-where
-    F: Future<Output = Result<Middleware, Error>> + Send + 'static,
-{
-    fn into_future(self) -> MiddlewareFuture {
-        Box::pin(self)
-    }
-}
-
 /// Puts `$item`, a trait for `middleware` fns, under the `on_unimplemented`
 /// diagnostic, with `$message` as its headline. See
 /// [`__page_fn_diagnostic!`](crate::__page_fn_diagnostic).
@@ -408,21 +370,52 @@ macro_rules! __middleware_fn_diagnostic {
 crate::__middleware_fn_diagnostic! {
     "`{Self}` isn't a `middleware` fn that next.rs can call",
     /// A `middleware` fn: `middleware(req)`, sync or async, returning
-    /// [`Middleware`] or `next::Result<Middleware>`. `Args` tells the impls
-    /// apart and is always inferred.
-    pub trait MiddlewareFn<Args> {
+    /// [`Middleware`] or `next::Result<Middleware>`. `Marker` tells the
+    /// impls apart and is always inferred.
+    pub trait MiddlewareFn<Marker> {
         /// Calls the middleware with the request's head.
         fn call(self, req: RequestHead) -> MiddlewareFuture;
     }
 }
 
-impl<F, O, M> MiddlewareFn<M> for F
+// One impl per shape, as for the Route files' fns, so that a fn of none of
+// them is reported with the diagnostic above rather than a bound inside one.
+impl<F> MiddlewareFn<Ready> for F
 where
-    F: FnOnce(RequestHead) -> O,
-    O: IntoMiddleware<M>,
+    F: FnOnce(RequestHead) -> Middleware,
 {
     fn call(self, req: RequestHead) -> MiddlewareFuture {
-        self(req).into_future()
+        Box::pin(std::future::ready(Ok(self(req))))
+    }
+}
+
+impl<F> MiddlewareFn<Fallible> for F
+where
+    F: FnOnce(RequestHead) -> Result<Middleware, Error>,
+{
+    fn call(self, req: RequestHead) -> MiddlewareFuture {
+        Box::pin(std::future::ready(self(req)))
+    }
+}
+
+impl<F, Fut> MiddlewareFn<Awaited> for F
+where
+    F: FnOnce(RequestHead) -> Fut,
+    Fut: Future<Output = Middleware> + Send + 'static,
+{
+    fn call(self, req: RequestHead) -> MiddlewareFuture {
+        let decided = self(req);
+        Box::pin(async move { Ok(decided.await) })
+    }
+}
+
+impl<F, Fut> MiddlewareFn<AwaitedFallible> for F
+where
+    F: FnOnce(RequestHead) -> Fut,
+    Fut: Future<Output = Result<Middleware, Error>> + Send + 'static,
+{
+    fn call(self, req: RequestHead) -> MiddlewareFuture {
+        Box::pin(self(req))
     }
 }
 
