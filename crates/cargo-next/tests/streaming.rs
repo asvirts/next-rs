@@ -1,7 +1,8 @@
 //! A page with Suspense boundaries streams through the real servers: each
 //! chunk reaches the client when it's sent, under `cargo next start` and
-//! through `cargo next dev`'s proxy, and a browser ends up with the document
-//! `TestApp` sees.
+//! through `cargo next dev`'s proxy. A browser ends up with the document
+//! `TestApp` sees, nested boundaries included, and reveals boundaries that
+//! finish close together at once.
 
 mod common;
 
@@ -180,36 +181,9 @@ fn normalized(markup: &str) -> String {
     next_test::Document::parse(&markup).to_string()
 }
 
-#[test]
-fn a_browser_ends_up_with_the_document_test_app_sees() {
-    let Some(chrome) = chrome() else {
-        eprintln!("skipped: no Chrome found; set CHROME to run it");
-        return;
-    };
-    let tmp = tempfile::tempdir().unwrap();
-
-    // The final document TestApp sees for `/`.
-    let doc_path = tmp.path().join("home.html");
-    let test = cargo(
-        &fixture("streaming"),
-        &["test", "--quiet", "--test", "dump"],
-    )
-    .env("NEXT_RS_DOC_OUT", &doc_path)
-    .output()
-    .unwrap();
-    assert!(
-        test.status.success(),
-        "the fixture's dump test failed:\n{}",
-        String::from_utf8_lossy(&test.stderr)
-    );
-    let expected = std::fs::read_to_string(&doc_path).unwrap();
-    assert!(
-        expected.contains("<p class=\"done\">first</p>"),
-        "{expected}"
-    );
-
-    // What Chrome's DOM is once `start` has streamed `/` and every swap ran.
-    let server = Start::run(&fixture("streaming"));
+/// Chrome's DOM for `path` once `server` has streamed it and every swap has
+/// run, as headless Chrome dumps it.
+fn browser_dom(chrome: &Path, profile: &Path, server: &Start, path: &str) -> String {
     let out = Command::new(chrome)
         .args([
             "--headless",
@@ -219,11 +193,8 @@ fn a_browser_ends_up_with_the_document_test_app_sees() {
             "--virtual-time-budget=5000",
             "--dump-dom",
         ])
-        .arg(format!(
-            "--user-data-dir={}",
-            tmp.path().join("chrome").display()
-        ))
-        .arg(format!("http://127.0.0.1:{}/", server.port))
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("http://127.0.0.1:{}{path}", server.port))
         .output()
         .unwrap();
     assert!(
@@ -231,6 +202,69 @@ fn a_browser_ends_up_with_the_document_test_app_sees() {
         "chrome failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let dom = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(normalized(&dom), normalized(&expected));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_browser_ends_up_with_the_document_test_app_sees() {
+    let Some(chrome) = chrome() else {
+        eprintln!("skipped: no Chrome found; set CHROME to run it");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+
+    // The final documents TestApp sees.
+    let docs = tmp.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let test = cargo(
+        &fixture("streaming"),
+        &["test", "--quiet", "--test", "dump"],
+    )
+    .env("NEXT_RS_DOC_OUT", &docs)
+    .output()
+    .unwrap();
+    assert!(
+        test.status.success(),
+        "the fixture's dump test failed:\n{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+
+    // What Chrome's DOM is once `start` has streamed each page: `/` with two
+    // boundaries that finish out of order, `/nested` with an inner boundary
+    // inlined in the outer one's chunk, and `/staged` with three nested
+    // boundaries that each stream after the one around them.
+    let server = Start::run(&fixture("streaming"));
+    for (path, file, content) in [
+        ("/", "index.html", "<p class=\"done\">first</p>"),
+        ("/nested", "nested.html", "<p class=\"done\">inner</p>"),
+        ("/staged", "staged.html", "<p class=\"done\">inner</p>"),
+    ] {
+        let expected = std::fs::read_to_string(docs.join(file)).unwrap();
+        assert!(expected.contains(content), "{path}: {expected}");
+        let dom = browser_dom(&chrome, &tmp.path().join("chrome"), &server, path);
+        assert_eq!(normalized(&dom), normalized(&expected), "{path}");
+    }
+}
+
+#[test]
+fn a_browser_reveals_boundaries_that_finish_close_together_at_once() {
+    let Some(chrome) = chrome() else {
+        eprintln!("skipped: no Chrome found; set CHROME to run it");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+
+    // `/batched`: two boundaries finish 80ms apart, soon after the Shell,
+    // and a third over a second later. The page records on `<html
+    // data-reveals>` which boundaries' content is in the DOM each time some
+    // appears.
+    let server = Start::run(&fixture("streaming"));
+    let dom = browser_dom(&chrome, &tmp.path().join("chrome"), &server, "/batched");
+    let doc = next_test::Document::parse(&dom);
+    assert_eq!(doc.select("p.done").len(), 3, "{dom}");
+    assert_eq!(
+        doc.select("html").attr("data-reveals"),
+        Some("first second|first second third"),
+        "the first two should appear together, and the third on its own"
+    );
 }
