@@ -1,6 +1,6 @@
 [package]
 name = "fixture-request"
-description = "A fixture app whose pages read the request: a search page and a filter page that read `next::search_params()`."
+description = "A fixture app whose pages read the request: its query, cookies and headers."
 version = "0.0.0"
 edition.workspace = true
 publish = false
@@ -13,4 +13,6 @@ serde.workspace = true
 next-build.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+http.workspace = true
 next-test.workspace = true

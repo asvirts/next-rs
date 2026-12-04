@@ -7,21 +7,9 @@ use std::panic::Location;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use http::{HeaderMap, Method, Uri};
-
 use crate::context::{self, NoRequestContext};
+use crate::head::{Cookies, Headers, RequestHead};
 use crate::query::Query;
-
-/// The head of the request being answered, which Request reads read.
-#[derive(Debug)]
-pub(crate) struct RequestHead {
-    // Read by the Request reads still to come, with `headers`.
-    #[allow(dead_code)]
-    pub method: Method,
-    pub uri: Uri,
-    #[allow(dead_code)]
-    pub headers: HeaderMap,
-}
 
 /// The URL's query, decoded, as a page, layout, component or `metadata`
 /// export sees it: `next::search_params().await?.get("q")`. Outside a
@@ -31,7 +19,34 @@ pub(crate) struct RequestHead {
 /// change when prerendering starts treating a Request read as dynamic.
 #[track_caller]
 pub fn search_params() -> impl Future<Output = Result<Query, NoRequestContext>> + Send + 'static {
-    read(|head| Query::from(head.uri.query().unwrap_or("")))
+    read(RequestHead::search_params)
+}
+
+/// The cookies the request sent, as a page, layout, component or `metadata`
+/// export sees them: `next::cookies().await?.get("session")`. Outside a
+/// request it returns `Err(NoRequestContext)`; it never panics.
+#[track_caller]
+pub fn cookies() -> impl Future<Output = Result<Cookies, NoRequestContext>> + Send + 'static {
+    read(|head| head.cookies().clone())
+}
+
+/// The request's headers, read-only, as a page, layout, component or
+/// `metadata` export sees them:
+/// `next::headers().await?.get("accept-language")`. Outside a request it
+/// returns `Err(NoRequestContext)`; it never panics.
+#[track_caller]
+pub fn headers() -> impl Future<Output = Result<Headers, NoRequestContext>> + Send + 'static {
+    read(|head| head.headers().clone())
+}
+
+/// Says that the code calling it renders for each request: it reads nothing,
+/// and resolves at once inside a request. Once pages prerender, a component
+/// that awaits it, say before it reads the clock, is never frozen at build
+/// time. Outside a request it returns `Err(NoRequestContext)`; it never
+/// panics.
+#[track_caller]
+pub fn connection() -> impl Future<Output = Result<(), NoRequestContext>> + Send + 'static {
+    read(|_| ())
 }
 
 /// The hook every Request read goes through, with the place in the app's

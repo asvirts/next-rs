@@ -21,6 +21,7 @@ next-view = { path = "crates/next-view", version = "=0.0.1" }
 anyhow = "1"
 bytes = "1"
 clap = { version = "4.6", features = ["derive"] }
+cookie = { version = "0.18", features = ["percent-encode"] }
 ego-tree = "0.10"
 http = "1.4"
 http-body = "1.1"
@@ -35,6 +36,7 @@ quote = "1"
 scraper = "0.24"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_urlencoded = "0.7"
 syn = { version = "2", features = ["full"] }
 tempfile = "3"
 tokio = "1.48"

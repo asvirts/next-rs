@@ -13,6 +13,13 @@
 //! }
 //! ```
 //!
+//! [`request`] builds any other request, with headers, cookies and a body:
+//!
+//! ```ignore
+//! let req = next_test::request::get("/").cookie("theme", "dark").build();
+//! let res = app.request(req).await;
+//! ```
+//!
 //! [`render`] renders one component, or any view, on its own:
 //!
 //! ```ignore
@@ -25,6 +32,7 @@
 mod html;
 mod platform;
 mod render;
+pub mod request;
 
 use std::any::Any;
 use std::fmt;
@@ -103,12 +111,10 @@ impl TestApp {
     }
 
     /// Sends any request through the app's Service and returns the response,
-    /// once its whole body has arrived.
-    // Hidden: `request` is out of scope for this milestone (it arrives with
-    // `post_form` and friends). The fixtures use it for their HEAD and 405
-    // tests until the spec adds it.
-    #[doc(hidden)]
-    pub async fn request(&self, req: Request<()>) -> TestResponse {
+    /// once its whole body has arrived. [`request::get`] and the other
+    /// methods' fns build one:
+    /// `app.request(next_test::request::get("/").cookie("theme", "dark").build())`.
+    pub async fn request<B>(&self, req: Request<B>) -> TestResponse {
         let mut res = self.open(req).await;
         let mut frames = Vec::new();
         while let Some(frame) = res.frame().await {
@@ -121,7 +127,7 @@ impl TestApp {
     /// soon as its head is ready, with its body still to come frame by frame.
     // Hidden: for tests that watch a page stream, frame by frame.
     #[doc(hidden)]
-    pub async fn open(&self, req: Request<()>) -> StreamingResponse {
+    pub async fn open<B>(&self, req: Request<B>) -> StreamingResponse {
         let mut service = self.service.clone();
         let res = match service.call(req).await {
             Ok(res) => res,
