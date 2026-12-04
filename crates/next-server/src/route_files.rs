@@ -12,6 +12,7 @@ use std::pin::Pin;
 use http::StatusCode;
 use next_view::{AnyView, AsyncView, Awaited, Children, Error, Html, IntoView, Ready, View};
 
+use crate::instrumentation::RouteType;
 use crate::parts::Cut;
 use crate::{Forbidden, Metadata, NotFound, Unauthorized, failure, outcome};
 
@@ -567,7 +568,8 @@ where
 /// to the boundary above, as in Next.
 ///
 /// NotFound, Forbidden, Unauthorized and Redirect go past it (ADR-0006).
-/// Every failure it catches is logged with its digest.
+/// Every failure it catches is logged with its digest and given to the
+/// app's `on_request_error`, which runs to completion before `error` renders.
 pub(crate) fn error_boundary(
     error: impl FnOnce(Error) -> AnyView + Send + 'static,
     children: Children,
@@ -583,7 +585,13 @@ pub(crate) fn error_boundary(
             };
             failure::caught(&caught);
             cut.record();
-            Ok(error(caught))
+            if !failure::app_hears() {
+                return Ok(error(caught));
+            }
+            Ok(AnyView::new(AsyncView::new(async move {
+                failure::tell_app(&caught, RouteType::Render).await;
+                error(caught)
+            })))
         }),
         children,
     ))
