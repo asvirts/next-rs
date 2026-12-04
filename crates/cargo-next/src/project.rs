@@ -67,7 +67,12 @@ struct Dependency {
 
 /// The files and folders beside `app/` that the app's build.rs reads only
 /// when they exist. See [`Project::notice_new_inputs`].
-const OPTIONAL_INPUTS: [&str; 3] = ["public", next_config::FILE_NAME, "middleware.rs"];
+const OPTIONAL_INPUTS: [&str; 4] = [
+    "public",
+    next_config::FILE_NAME,
+    "middleware.rs",
+    "instrumentation.rs",
+];
 
 /// The kind of entry crate to generate.
 #[derive(Clone, Copy)]

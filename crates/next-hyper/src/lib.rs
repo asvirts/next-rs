@@ -194,6 +194,10 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// (`--host`, default 0.0.0.0, and `--port`, default 3000), until SIGTERM
 /// or Ctrl-C, then finishes the requests in flight (for up to
 /// [`DRAIN_TIMEOUT`]) and exits 0. Never returns.
+///
+/// Before it listens, it runs the `init` of the app's `instrumentation.rs`,
+/// and exits 1 with its error if it fails. Then, unless `init` installed a
+/// global `tracing` subscriber, it installs one that logs to stderr.
 pub fn run(app: App, mode: Mode) -> ! {
     run_with_manifest(app, mode, Manifest::new())
 }
@@ -205,11 +209,6 @@ pub fn run_with_manifest(app: App, mode: Mode, _manifest: Manifest) -> ! {
     // final (ADR-0010), but nothing reads it until it carries the islands
     // bundle's URL and the build ID (ADR-0010) and the app stylesheet
     // (ADR-0018).
-    // The framework logs through `tracing`: a failed page's full error goes
-    // to stderr next to the digest its 500 shows.
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .try_init();
     let opts = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("error: {e}");
         std::process::exit(2)
@@ -229,6 +228,18 @@ pub fn run_with_manifest(app: App, mode: Mode, _manifest: Manifest) -> ! {
             std::process::exit(1)
         });
     let result = runtime.block_on(async {
+        let platform = platform(mode);
+        // The app's `instrumentation.rs` `init` runs first, once, and may
+        // install the app's own subscriber; the server stops if it fails.
+        app.init(platform.clone(), mode)
+            .await
+            .map_err(|e| format!("instrumentation.rs's `init` failed: {e:#}"))?;
+        // The framework logs through `tracing`: a failed page's full error
+        // goes to stderr next to the digest its 500 shows, unless `init`
+        // installed a subscriber of its own.
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .try_init();
         let listener = TcpListener::bind(opts.addr)
             .await
             .map_err(|e| format!("couldn't listen on {}: {e}", opts.addr))?;
@@ -244,7 +255,7 @@ pub fn run_with_manifest(app: App, mode: Mode, _manifest: Manifest) -> ! {
             }
             println!();
         }
-        serve(listener, app.service(platform(mode), mode), shutdown).await;
+        serve(listener, app.service(platform, mode), shutdown).await;
         Ok::<_, String>(())
     });
     if let Err(e) = result {

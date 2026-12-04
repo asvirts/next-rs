@@ -13,22 +13,10 @@ const LATER_ROUTE_FILES: &[(&str, &str)] = &[
     ("default", "parallel route fallbacks"),
 ];
 
-/// Files beside `app/` that later milestones read, with what they're for.
-const LATER_FILES_BESIDE_APP: &[(&str, &str)] = &[("instrumentation.rs", "instrumentation")];
-
-/// Checks the `app/` tree at `root`, and the folder it sits in, for Route
-/// files and folders next.rs doesn't support. Every one found is reported,
-/// one per line.
+/// Checks the `app/` tree at `root` for Route files and folders next.rs
+/// doesn't support. Every one found is reported, one per line.
 pub(crate) fn check(root: &Folder) -> Result<(), String> {
     let mut errors = Vec::new();
-    if let Some(beside) = root.path.parent() {
-        for (file, what) in LATER_FILES_BESIDE_APP {
-            let path = beside.join(file);
-            if path.is_file() {
-                errors.push(not_supported_yet(&path, file, what));
-            }
-        }
-    }
     check_folder(root, &mut errors);
     if errors.is_empty() {
         Ok(())

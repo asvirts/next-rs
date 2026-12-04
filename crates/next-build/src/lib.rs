@@ -5,7 +5,7 @@
 //! only folder and file names under `app/`, never the contents of a file
 //! there. Beside `app/`, it reads the App config in `next.toml` (ADR-0017)
 //! and the `MATCHER` of `middleware.rs`, with a `syn` scan of that one item
-//! (ADR-0004's amendment).
+//! (ADR-0004's amendment), and notes whether there's an `instrumentation.rs`.
 
 #![warn(missing_docs)]
 
@@ -40,7 +40,7 @@ pub fn routes() {
     // Only when it exists: cargo reruns a build script on every build while a
     // path it watches is missing, which would recompile the app every time.
     // So a `public/` created later is checked from the next change to `app/`,
-    // and so are a `middleware.rs` and the `instrumentation.rs` this rejects.
+    // and so are a `middleware.rs` and an `instrumentation.rs`.
     // `cargo next` makes that change when it sees a new one: it dates `app/`
     // from then.
     if manifest_dir.join("public").is_dir() {
@@ -55,6 +55,10 @@ pub fn routes() {
     if manifest_dir.join(middleware::FILE_NAME).is_file() {
         println!("cargo::rerun-if-changed={}", middleware::FILE_NAME);
     }
+    // Only when it exists, for the same reason: deleting it drops its hooks.
+    if manifest_dir.join(INSTRUMENTATION).is_file() {
+        println!("cargo::rerun-if-changed={INSTRUMENTATION}");
+    }
     println!("cargo::rustc-check-cfg=cfg(next_islands)");
 
     match generate(&manifest_dir.join("app")) {
@@ -67,6 +71,10 @@ pub fn routes() {
         Err(e) => fail(&e),
     }
 }
+
+/// The file beside `app/` whose `init` and `on_request_error` the app's
+/// entry point calls.
+const INSTRUMENTATION: &str = "instrumentation.rs";
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| {
@@ -87,7 +95,8 @@ fn fail(message: &str) -> ! {
 /// Generates the routes file for the `app/` folder at `app_dir`, checking
 /// its pages against the files in the `public/` folder beside it, with the
 /// App config in the `next.toml` beside it compiled in, and the
-/// `middleware.rs` beside it, if there is one, checked and called.
+/// `middleware.rs` and `instrumentation.rs` beside it, if there are any,
+/// checked and called.
 pub fn generate(app_dir: &Path) -> Result<String, String> {
     let app_root = app_dir.parent().unwrap_or(app_dir);
     // Read first, as `cargo next` reads it, so a typo is reported the same
@@ -97,11 +106,13 @@ pub fn generate(app_dir: &Path) -> Result<String, String> {
     let root = scan::scan(app_dir)?;
     unsupported::check(&root)?;
     let middleware = middleware::scan(app_root)?;
+    let instrumentation = Some(app_root.join(INSTRUMENTATION)).filter(|path| path.is_file());
     codegen::generate(
         &root,
         &public::scan(&public_dir)?,
         &config,
         middleware.as_ref(),
+        instrumentation.as_deref(),
     )
 }
 
@@ -167,17 +178,12 @@ mod tests {
             "(.)photo/page.rs",
             "blog/template.rs",
         ]);
-        std::fs::write(dir.path().join("instrumentation.rs"), "").unwrap();
         let err = generate(&dir.path().join("app")).unwrap_err();
-        assert_eq!(err.lines().count(), 4, "{err}");
+        assert_eq!(err.lines().count(), 3, "{err}");
         assert!(err.contains("parallel routes"), "{err}");
         assert!(err.contains("intercepting routes"), "{err}");
         assert!(
             err.contains("`template.rs` (templates) is not supported yet"),
-            "{err}"
-        );
-        assert!(
-            err.contains("`instrumentation.rs` (instrumentation) is not supported yet"),
             "{err}"
         );
     }

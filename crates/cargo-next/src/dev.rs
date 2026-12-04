@@ -216,6 +216,7 @@ fn watch_sources(
         dir.join("build.rs"),
         dir.join(next_config::FILE_NAME),
         dir.join("middleware.rs"),
+        dir.join("instrumentation.rs"),
     ];
     let env_files: Vec<PathBuf> = Mode::Development
         .env_files()
