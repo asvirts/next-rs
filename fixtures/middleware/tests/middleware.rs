@@ -6,6 +6,8 @@ use fixture_middleware::Route;
 use fixture_middleware::middleware::middleware;
 use next::RequestKind;
 use next::middleware::{Outcome, Target};
+use std::time::Duration;
+
 use next_test::{TestApp, TestEnv, request};
 
 /// What the plain fn decides for `path`.
@@ -270,4 +272,127 @@ async fn pages_it_lets_through_are_the_same_as_without_it() {
         assert_eq!(a.status(), b.status(), "{path}");
         assert_eq!(a.text(), b.text(), "{path}");
     }
+}
+
+#[next_test::test]
+async fn a_test_asks_what_it_passes_on() {
+    let tagged = decide("/tagged").await;
+    assert_eq!(tagged.request_headers()["x-tag"], "from-middleware");
+    assert_eq!(tagged.response_headers()["x-middleware"], "yes");
+    let cookies = tagged.cookies();
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!((cookies[0].name(), cookies[0].value()), ("flavor", "mint"));
+
+    // A redirect takes response headers and cookies, but has no request to
+    // pass headers on to.
+    let redirect = decide("/tagged/redirect").await;
+    assert!(redirect.request_headers().is_empty());
+    assert_eq!(redirect.response_headers()["x-middleware"], "yes");
+    assert_eq!(redirect.cookies().len(), 1);
+}
+
+/// The text of the element `id` in `res`'s document.
+fn text_of(res: &next_test::TestResponse, id: &str) -> String {
+    res.html().select(&format!("#{id}")).text()
+}
+
+#[next_test::test]
+async fn pages_and_route_handlers_see_the_request_headers_it_sets() {
+    let app = next_test::app!();
+
+    // In place of the one the browser sent.
+    let res = app
+        .request(
+            request::get("/tagged")
+                .header("x-tag", "from-browser")
+                .build(),
+        )
+        .await;
+    assert_eq!(text_of(&res, "tag"), "from-middleware");
+
+    let res = app.get("/api/tagged").await;
+    assert_eq!(res.text(), "tag=from-middleware flavor=mint");
+
+    // Rewritten, too.
+    let res = app.get("/tagged/rewrite").await;
+    assert_eq!(res.text(), "tag=from-middleware flavor=mint");
+}
+
+#[next_test::test]
+async fn the_page_it_lets_through_sees_the_cookies_it_sets() {
+    let res = next_test::app!()
+        .request(
+            request::get("/tagged")
+                .cookie("flavor", "vanilla")
+                .cookie("theme", "dark")
+                .build(),
+        )
+        .await;
+
+    assert_eq!(text_of(&res, "flavor"), "mint");
+    assert_eq!(text_of(&res, "cookie-header"), "flavor=mint; theme=dark");
+}
+
+#[next_test::test]
+async fn response_headers_and_cookies_go_on_a_streamed_page() {
+    let app = next_test::app!();
+    let mut res = app.open(request::get("/tagged/streamed").build()).await;
+
+    // The head went with the Shell, while `Later` still waits on the Clock.
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["x-accel-buffering"], "no");
+    assert_eq!(res.headers()["x-middleware"], "yes");
+    let cookies: Vec<_> = res.headers().get_all("set-cookie").iter().collect();
+    assert_eq!(cookies, ["flavor=mint; Path=/"]);
+    let shell = res.frame().await.expect("the Shell");
+    assert!(!String::from_utf8_lossy(&shell).contains("later:"));
+
+    // What renders after the Shell sees the request as it was passed on.
+    app.clock().advance(Duration::from_millis(10));
+    let mut rest = Vec::new();
+    while let Some(frame) = res.frame().await {
+        rest.extend_from_slice(&frame);
+    }
+    let rest = String::from_utf8(rest).unwrap();
+    assert!(rest.contains("later: from-middleware"), "{rest}");
+}
+
+#[next_test::test]
+async fn response_headers_and_cookies_go_on_a_route_handlers_response() {
+    let res = next_test::app!().get("/api/tagged").await;
+
+    assert_eq!(res.headers()["x-middleware"], "yes");
+    // A header the handler sets itself wins.
+    assert_eq!(res.headers()["x-served-by"], "handler");
+    // Middleware's cookies go first, so the handler's win in a browser.
+    let cookies: Vec<_> = res
+        .cookies()
+        .iter()
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .collect();
+    assert_eq!(cookies, ["flavor=mint", "flavor=vanilla", "visited=yes"]);
+}
+
+#[next_test::test]
+async fn response_headers_and_cookies_go_on_a_redirect() {
+    let res = next_test::app!().get("/tagged/redirect").await;
+
+    assert_eq!(res.status(), 307);
+    assert_eq!(res.headers()["location"], "/about");
+    assert_eq!(res.headers()["x-middleware"], "yes");
+    let cookies = res.cookies();
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!((cookies[0].name(), cookies[0].value()), ("flavor", "mint"));
+}
+
+#[next_test::test]
+async fn a_header_that_cant_be_sent_fails_with_a_500() {
+    let res = next_test::app!().get("/tagged/invalid").await;
+
+    assert_eq!(res.status(), 500);
+    assert!(
+        text_of(&res, "error").contains("the response header `x-bad`"),
+        "{}",
+        res.text()
+    );
 }

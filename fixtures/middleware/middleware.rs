@@ -47,6 +47,10 @@ pub async fn middleware(req: RequestHead) -> next::Result<Middleware> {
         "/rewrite/whoami" => Middleware::rewrite("/api/whoami"),
         "/rewrite/cookie" => Middleware::rewrite("/api/cookie"),
         "/rewrite/external" => Middleware::rewrite("https://example.com/"),
+        "/tagged" | "/tagged/streamed" | "/api/tagged" => tagged(Middleware::next()),
+        "/tagged/rewrite" => tagged(Middleware::rewrite("/api/tagged")),
+        "/tagged/redirect" => tagged(Middleware::redirect(Route::About)),
+        "/tagged/invalid" => Middleware::next().response_header("x-bad", "a\nb"),
         "/outcome/not_found" | "/missing/not_found" => return Err(next::not_found()),
         "/outcome/forbidden" | "/api/guarded" => return Err(next::forbidden()),
         "/outcome/unauthorized" => return Err(next::unauthorized()),
@@ -61,4 +65,13 @@ pub async fn middleware(req: RequestHead) -> next::Result<Middleware> {
         }
         _ => Middleware::next(),
     })
+}
+
+/// `outcome`, passing on a request header, response headers and a cookie.
+fn tagged(outcome: Middleware) -> Middleware {
+    outcome
+        .request_header("x-tag", "from-middleware")
+        .response_header("x-middleware", "yes")
+        .response_header("x-served-by", "middleware")
+        .cookie(("flavor", "mint"))
 }
