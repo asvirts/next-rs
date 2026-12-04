@@ -25,6 +25,12 @@
 //! concurrently inside the one request future, and the document is still
 //! written in order. Wrap a slow part in a [`Suspense`] to send the rest of
 //! the page first and stream that part in when it's ready.
+//!
+//! A `loading.rs` gives a whole Segment a loading state. It exports
+//! `pub fn loading() -> impl View` (sync or async), which shows in place of
+//! the Segment's page, and everything below it, until they have finished. As
+//! in Next, it renders inside the Segment's own layout, so the layouts above
+//! and in the Segment are sent at once around it.
 
 #![warn(missing_docs)]
 

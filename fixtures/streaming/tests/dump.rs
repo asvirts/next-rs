@@ -17,6 +17,7 @@ fn dump_pages() {
         ("/", "index.html"),
         ("/nested", "nested.html"),
         ("/staged", "staged.html"),
+        ("/dashboard", "dashboard.html"),
     ] {
         // As a browser would, it gets every boundary as its own chunk.
         let res = common::get_stepping(&next_test::app!(), path, Duration::from_millis(1));

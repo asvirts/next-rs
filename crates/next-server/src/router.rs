@@ -20,10 +20,10 @@ pub struct Page {
 }
 
 impl Page {
-    /// A page that `render` starts on a [`Render`]: the page first, then each
-    /// layout from the innermost out, each given the `Children` the one
-    /// before returned. It returns the root layout's. Every part runs
-    /// concurrently from the moment it starts.
+    /// A page that `render` starts on a [`Render`]: the page first, then
+    /// each Segment's loading boundary and layout from the innermost out,
+    /// each given the `Children` the one before returned. It returns the root
+    /// layout's. Every part runs concurrently from the moment it starts.
     pub fn new(render: impl FnOnce(&mut Render) -> Children + Send + 'static) -> Self {
         Self {
             render: Box::new(render),
