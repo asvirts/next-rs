@@ -202,6 +202,99 @@ fn a_page_and_a_public_file_at_the_same_url_fail_the_build() {
 }
 
 #[test]
+fn a_route_handler_and_a_public_file_at_the_same_url_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "feed");
+    write(
+        &app,
+        "app/feed.xml/route.rs",
+        "pub fn get() -> &'static str {\n    \"<rss/>\"\n}\n",
+    );
+    write(&app, "public/feed.xml", "<rss/>");
+
+    let stderr = build_fails(&app);
+    let line = error_line(&stderr, "both serve `/feed.xml`");
+    names_files(line, &["app/feed.xml/route.rs", "public/feed.xml"]);
+    assert!(
+        line.contains("a route handler and a `public/` file"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_page_and_a_route_handler_in_one_folder_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "both", &["app/api/page.rs"]);
+    write(
+        &app,
+        "app/api/route.rs",
+        "pub fn get() -> &'static str {\n    \"api\"\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "are in one folder"),
+        &["app/api/page.rs", "app/api/route.rs"],
+    );
+}
+
+#[test]
+fn a_route_handler_and_a_page_serving_one_url_fail_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_pages(tmp.path(), "groups", &["app/(site)/about/page.rs"]);
+    write(
+        &app,
+        "app/(api)/about/route.rs",
+        "pub fn get() -> &'static str {\n    \"about\"\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    names_files(
+        error_line(&stderr, "both serve `/about`"),
+        &["app/(site)/about/page.rs", "app/(api)/about/route.rs"],
+    );
+}
+
+#[test]
+fn a_route_handler_with_the_wrong_signature_names_its_file_and_the_signatures_it_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = new_app(tmp.path(), "handlers");
+    // A page's return type, and a param where the request goes.
+    write(
+        &app,
+        "app/api/items/[id]/route.rs",
+        "use next::{View, rsx};\n\nuse super::Params;\n\n\
+         pub fn get(params: Params) -> next::Result<String> {\n    Ok(params.id)\n}\n\n\
+         pub fn options() -> impl View {\n    rsx! { p { \"no\" } }\n}\n",
+    );
+
+    let stderr = build_fails(&app);
+    let file = "app/api/items/[id]/route.rs";
+    // The generated code quotes each message too, so look at errors only.
+    let errors: String = stderr
+        .lines()
+        .filter(|l| l.starts_with("error"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    names_files(
+        error_line(&errors, "has a `get` fn next.rs can't call"),
+        &[file],
+    );
+    names_files(
+        error_line(&errors, "has an `options` fn next.rs can't call"),
+        &[file],
+    );
+    for note in [
+        "this route handler fn has the wrong signature",
+        "pub fn get(req: next::Request, params: Params) -> impl IntoResponse",
+        "`head`, `post`, `put`, `patch`, `delete` and `options` take the same",
+        "a handler that can fail returns `next::Result<impl IntoResponse>` instead",
+    ] {
+        assert!(stderr.contains(note), "no `{note}` in:\n{stderr}");
+    }
+}
+
+#[test]
 fn parallel_and_intercepting_route_folders_are_not_supported_in_v0_1() {
     let tmp = tempfile::tempdir().unwrap();
     let folders = [
@@ -232,7 +325,6 @@ fn route_files_of_later_milestones_are_not_supported_yet() {
     let files = [
         "app/template.rs",
         "app/blog/default.rs",
-        "app/api/route.rs",
         "middleware.rs",
         "instrumentation.rs",
     ];

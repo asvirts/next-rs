@@ -109,12 +109,32 @@ pub fn get_document(port: u16, path: &str) -> (String, String) {
 
 /// A GET with `headers` (each line ending in CRLF) added to the request.
 fn raw_get(port: u16, path: &str, headers: &str) -> (String, Vec<u8>) {
+    send(port, "GET", path, headers, b"")
+}
+
+/// A raw HTTP/1.1 POST of `body`, sent as `content_type`. Returns the head
+/// and the body.
+pub fn post(port: u16, path: &str, content_type: &str, body: &[u8]) -> (String, String) {
+    let headers = format!("Content-Type: {content_type}\r\n");
+    let (head, body) = send(port, "POST", path, &headers, body);
+    (head, String::from_utf8(body).expect("a UTF-8 body"))
+}
+
+/// A raw HTTP/1.1 request: `method` on `path`, with `headers` (each line
+/// ending in CRLF) and `body`. Returns the head and the body.
+fn send(port: u16, method: &str, path: &str, headers: &str, body: &[u8]) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let length = if body.is_empty() {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", body.len())
+    };
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}{length}Connection: close\r\n\r\n"
     )
     .unwrap();
+    stream.write_all(body).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let end = response
