@@ -1,5 +1,6 @@
 //! A fixture app whose pages stream: their slow parts sit in Suspense
-//! boundaries, and sleep on the Platform Clock before they render.
+//! boundaries, or below a Segment's `loading.rs`, and sleep on the Platform
+//! Clock before they render.
 
 pub mod components;
 

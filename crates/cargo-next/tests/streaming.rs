@@ -232,12 +232,19 @@ fn a_browser_ends_up_with_the_document_test_app_sees() {
     // What Chrome's DOM is once `start` has streamed each page: `/` with two
     // boundaries that finish out of order, `/nested` with an inner boundary
     // inlined in the outer one's chunk, and `/staged` with three nested
-    // boundaries that each stream after the one around them.
+    // boundaries that each stream after the one around them, and
+    // `/dashboard`, a slow page that streams in place of its Segment's
+    // `loading.rs`.
     let server = Start::run(&fixture("streaming"));
     for (path, file, content) in [
         ("/", "index.html", "<p class=\"done\">first</p>"),
         ("/nested", "nested.html", "<p class=\"done\">inner</p>"),
         ("/staged", "staged.html", "<p class=\"done\">inner</p>"),
+        (
+            "/dashboard",
+            "dashboard.html",
+            "<p class=\"done\">dashboard</p>",
+        ),
     ] {
         let expected = std::fs::read_to_string(docs.join(file)).unwrap();
         assert!(expected.contains(content), "{path}: {expected}");
